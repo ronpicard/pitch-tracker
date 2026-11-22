@@ -24,18 +24,28 @@ export const RANGE_PRESETS: readonly RangePreset[] = [
 
 /** Octaves you can choose to see when following the voice. */
 export const OCTAVE_CHOICES = [1.5, 2, 3, 4] as const
-export const DEFAULT_OCTAVES = 3
+export const DEFAULT_OCTAVES = 4
 
 /** Semitones visible when following the voice, by default. */
 export const AUTO_SPAN = DEFAULT_OCTAVES * 12
 
 /** Pitch-line widths in CSS pixels. */
-export const LINE_WIDTHS = { thin: 1.5, medium: 2.5, thick: 4 } as const
+export const LINE_WIDTHS = { thin: 1, medium: 2, thick: 3.5 } as const
 export type LineWidth = keyof typeof LINE_WIDTHS
 
 export function parseOctaves(value: string | null): number {
   const n = Number(value)
   return (OCTAVE_CHOICES as readonly number[]).includes(n) ? n : DEFAULT_OCTAVES
+}
+
+/** Seconds of history the roll can show. */
+export const WINDOWS = [20, 40, 60] as const
+export const DEFAULT_WINDOW = 60
+
+/** A saved time window, or the default when it is missing or no longer offered. */
+export function parseWindow(value: string | null): number {
+  const n = Number(value)
+  return (WINDOWS as readonly number[]).includes(n) ? n : DEFAULT_WINDOW
 }
 
 export function parseLineWidth(value: string | null): LineWidth {
@@ -97,18 +107,52 @@ export type Stats = {
   meanCents: number | null
 }
 
+/** Look this far either side of a moment to judge how fast the pitch is moving. Long enough to average out vibrato. */
+export const STEADY_SPAN = 0.12
+/** Pitch speed (semitones per second) at which a moment counts half. */
+export const STEADY_SPEED = 3
+
+/** Weight 0..1 of a moment in the score: 1 on a held note, near 0 in a fast run or a slide between notes. */
+export function speedWeight(semitonesPerSecond: number): number {
+  return 1 / (1 + (semitonesPerSecond / STEADY_SPEED) ** 2)
+}
+
+/**
+ * How steady the voiced line is around samples[i], as a speedWeight: the
+ * pitch change across ±STEADY_SPAN of the same phrase. A sample with no
+ * voiced neighbours counts fully.
+ */
+export function steadiness(samples: readonly Sample[], i: number): number {
+  const s = samples[i]
+  if (!s || s.midi === null) return 0
+  let lo = i
+  let hi = i
+  while (lo > 0 && samples[lo - 1]!.midi !== null && s.t - samples[lo - 1]!.t <= STEADY_SPAN) lo--
+  while (hi < samples.length - 1 && samples[hi + 1]!.midi !== null && samples[hi + 1]!.t - s.t <= STEADY_SPAN) hi++
+  const dt = samples[hi]!.t - samples[lo]!.t
+  if (dt <= 0) return 1
+  return speedWeight(Math.abs(samples[hi]!.midi! - samples[lo]!.midi!) / dt)
+}
+
+/**
+ * On-pitch share and average cents over the window, with each moment weighted
+ * by how steady your pitch is: the notes you land on and hold decide the
+ * score, while runs, riffs, and slides between notes barely move it.
+ */
 export function scoreWindow(samples: readonly Sample[], from: number, target: number | null): Stats {
-  let voiced = 0
+  let weights = 0
   let good = 0
   let total = 0
-  for (const s of samples) {
+  for (let i = 0; i < samples.length; i++) {
+    const s = samples[i]!
     if (s.t < from || s.midi === null) continue
+    const w = steadiness(samples, i)
     const off = Math.abs(centsOff(s.midi, target))
-    voiced++
-    total += off
-    if (off <= 10) good++
+    weights += w
+    total += w * off
+    if (off <= 10) good += w
   }
-  return voiced ? { onPitch: good / voiced, meanCents: total / voiced } : { onPitch: null, meanCents: null }
+  return weights > 0 ? { onPitch: good / weights, meanCents: total / weights } : { onPitch: null, meanCents: null }
 }
 
 /** Drop samples older than `keepSeconds` before `now`, in place. */
@@ -116,4 +160,19 @@ export function trim(samples: Sample[], now: number, keepSeconds: number): void 
   let cut = 0
   while (cut < samples.length && samples[cut]!.t < now - keepSeconds) cut++
   if (cut) samples.splice(0, cut)
+}
+
+/** Where now sits across the roll: the past fills the left half, what is coming the right. */
+export const NOW_AT = 0.5
+
+/**
+ * Horizontal time axis: `windowSeconds` across the plot, with now at NOW_AT.
+ * Returns the seconds of past and future in view and time → x.
+ */
+export function timeAxis(now: number, windowSeconds: number, left: number, right: number) {
+  const plotW = right - left
+  const past = windowSeconds * NOW_AT
+  const ahead = windowSeconds - past
+  const xOf = (time: number) => left + plotW * NOW_AT + ((time - now) / windowSeconds) * plotW
+  return { past, ahead, xOf }
 }

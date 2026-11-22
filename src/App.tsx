@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { clampA4, frequencyToMidi, midiToFrequency, noteFromMidi, readNote } from './audio/notes'
+import { useRecorder, type Take } from './audio/recorder'
 import { ToneVoice } from './audio/tone'
 import { isEmbedded, useMicPitch, type MicStatus, type PitchFrame } from './audio/useMicPitch'
 import { canCaptureTabAudio, useSongPitch, type SongSource, type SongStatus } from './audio/useSongPitch'
@@ -14,6 +15,7 @@ import {
   OCTAVE_CHOICES,
   parseLineWidth,
   parseOctaves,
+  parseWindow,
   RANGE_PRESETS,
   resizeRange,
   scoreWindow,
@@ -21,27 +23,25 @@ import {
   type LineWidth,
   type Range,
   type Sample,
+  WINDOWS,
 } from './roll'
 import { centsFromSinger, MelodyTrack, octaveShift, parseYouTubeId, scoreAgainst, singAlongAccuracy } from './song'
-import { load, save } from './storage'
+import { load, migrateSettings, save } from './storage'
 import { useYouTube } from './youtube'
 
-/** Seconds of history the roll can show; a saved choice not in this list falls back to the default. */
-const WINDOWS = [20, 40, 60]
-const DEFAULT_WINDOW = 40
 /** History kept: the longest window plus a margin, so the left edge never runs dry. */
 const KEEP_SECONDS = 65
 const SCORE_SECONDS = 10
-/** Seconds of the singer's upcoming notes shown ahead of now when a video is loaded. */
-const LEAD_SECONDS = 3
 
 type Mode = 'voice' | 'song'
 
 const songKey = (id: string) => `pt.song.${id}`
 
+migrateSettings()
+
 export function App() {
   const [presetId, setPresetId] = useState(() => findPreset(load('pt.range')).id)
-  const [windowSeconds, setWindowSeconds] = useState(() => (WINDOWS.includes(Number(load('pt.window'))) ? Number(load('pt.window')) : DEFAULT_WINDOW))
+  const [windowSeconds, setWindowSeconds] = useState(() => parseWindow(load('pt.window')))
   const [a4, setA4] = useState(() => clampA4(Number(load('pt.a4') ?? 440)))
   const [target, setTarget] = useState<number | null>(null)
   const [drone, setDrone] = useState(false)
@@ -52,18 +52,26 @@ export function App() {
   const spanRef = useRef(span)
   spanRef.current = span
   const [autoRange, setAutoRange] = useState<Range>(() => resizeRange({ low: 52, high: 70 }, span))
-  const [mode, setMode] = useState<Mode>(() => (load('pt.mode') === 'song' ? 'song' : 'voice'))
+  const [mode, setMode] = useState<Mode>('song') // Always opens in Sing along
   const [videoId, setVideoId] = useState<string | null>(() => parseYouTubeId(load('pt.video') ?? ''))
   const [link, setLink] = useState(() => (videoId ? `https://youtu.be/${videoId}` : ''))
   const [linkError, setLinkError] = useState<string | null>(null)
   const [anyOctave, setAnyOctave] = useState(() => load('pt.octave') !== '0')
+  // Sing along: colour both lines by accuracy (on) or draw them cyan and orange (off).
+  const [accuracyColours, setAccuracyColours] = useState(() => load('pt.colours') !== '0')
   const [learned, setLearned] = useState(0)
 
   const samples = useRef<Sample[]>([])
   // The singer's line: per video (saved), or a rolling live line with no video.
   const track = useRef(new MelodyTrack())
   const playerHost = useRef<HTMLDivElement>(null)
-  const video = useYouTube(playerHost, mode === 'song' ? videoId : null)
+  // A video picked inside the player (end screen, playlist) becomes the loaded video.
+  const followVideo = useCallback((id: string) => {
+    setVideoId(id)
+    setLink(`https://youtu.be/${id}`)
+    save('pt.video', id)
+  }, [])
+  const video = useYouTube(playerHost, mode === 'song' ? videoId : null, followVideo)
   const onVideo = mode === 'song' && video.status === 'ready'
   const onVideoRef = useRef(onVideo)
   onVideoRef.current = onVideo
@@ -149,6 +157,9 @@ export function App() {
     [timeAt, follow, videoClock],
   )
   const song = useSongPitch({ onFrame: onSongFrame })
+  // Records your mic mixed with the song whenever the app is hearing it.
+  const recorder = useRecorder([mic.stream, song.stream])
+  const recording = recorder.status === 'recording'
 
   useEffect(() => save('pt.range', presetId), [presetId])
   useEffect(() => save('pt.window', String(windowSeconds)), [windowSeconds])
@@ -158,8 +169,8 @@ export function App() {
     setAutoRange((r) => resizeRange(r, span))
   }, [octaves, span])
   useEffect(() => save('pt.a4', String(a4)), [a4])
-  useEffect(() => save('pt.mode', mode), [mode])
   useEffect(() => save('pt.octave', anyOctave ? '1' : '0'), [anyOctave])
+  useEffect(() => save('pt.colours', accuracyColours ? '1' : '0'), [accuracyColours])
 
   // A new mode or video starts a fresh timeline: unpause and drop your old line.
   // Each video keeps its own learned melody; with no video the singer's line is live only.
@@ -200,6 +211,15 @@ export function App() {
     }, 100)
     return () => window.clearInterval(timer)
   }, [onVideo, now, follow])
+
+  // While the app is hearing the song, a newly loaded video starts by itself, so
+  // switching videos with tab audio shared just keeps going.
+  const songListeningRef = useRef(false)
+  songListeningRef.current = song.status === 'listening'
+  const playVideo = video.play
+  useEffect(() => {
+    if (onVideo && songListeningRef.current) playVideo()
+  }, [onVideo, videoId, playVideo])
 
   // Leaving song mode stops listening to the song.
   useEffect(() => {
@@ -267,14 +287,13 @@ export function App() {
       setLinkError('That doesn’t look like a YouTube link. Paste the address of a video, e.g. https://youtu.be/…')
       return
     }
-    song.stop()
+    // Keep hearing the tab (and recording) across videos; the new one plays when it's ready.
     setLinkError(null)
     setVideoId(id)
     save('pt.video', id)
   }
 
   const removeVideo = () => {
-    song.stop()
     setVideoId(null)
     setLink('')
     save('pt.video', '')
@@ -301,6 +320,18 @@ export function App() {
     return () => window.clearInterval(timer)
   }, [playingUnheard])
   const showDeaf = playingUnheard && track.current.between(now() - 1.5, now() + 0.5).every((s) => s.midi === null)
+
+  const toggleRecord = async () => {
+    if (recording) {
+      recorder.stop()
+      return
+    }
+    let voiceStream = mic.stream
+    // Turn the mic on to record, unless it is busy listening to the song.
+    if (!voiceStream && !(song.status === 'listening' && song.source === 'mic')) voiceStream = await mic.start()
+    if (!voiceStream && !song.stream) return
+    recorder.start([voiceStream, song.stream])
+  }
 
   /** One tap: hear the video (tab audio, or the mic on phones), turn on your mic if possible, then play. */
   const playAndSing = async () => {
@@ -348,11 +379,17 @@ export function App() {
             )}
           </span>
           <span className="readout__detail">
-            <span>{reading ? `${reading.measured.toFixed(1)} Hz` : '— Hz'}</span>
-            <span>
-              {cents !== null ? `${cents > 0 ? '+' : ''}${Math.round(cents)} ¢` : '—'}
-              {mode === 'song' ? (singerNote ? ` vs singer ${singerNote.label}` : '') : targetNote ? ` vs ${targetNote.label}` : ''}
-            </span>
+            {reading ? (
+              <>
+                <span>{`${reading.measured.toFixed(1)} Hz`}</span>
+                <span>
+                  {cents !== null ? `${cents > 0 ? '+' : ''}${Math.round(cents)} ¢` : '—'}
+                  {mode === 'song' ? (singerNote ? ` vs singer ${singerNote.label}` : '') : targetNote ? ` vs ${targetNote.label}` : ''}
+                </span>
+              </>
+            ) : (
+              <span className="readout__idle">{listening ? 'Listening…' : 'Your note'}</span>
+            )}
           </span>
         </div>
       </header>
@@ -369,19 +406,47 @@ export function App() {
       <main className={`layout ${mode === 'song' ? 'layout--song' : ''}`}>
         {mode === 'song' ? (
           <section className="video" aria-label="Song">
-            <form className="video__form" onSubmit={loadLink}>
-              <label className="visually-hidden" htmlFor="yt-link">
-                YouTube link
-              </label>
-              <input id="yt-link" type="text" inputMode="url" autoComplete="off" spellCheck={false} placeholder="Paste a YouTube link" value={link} onChange={(e) => setLink(e.target.value)} />
-              <button type="submit" className="btn">
-                Load
-              </button>
-            </form>
-            {linkError ? <p className="video__note video__note--error">{linkError}</p> : null}
+            <SongControls section="hear"
+              hasVideo={onVideo}
+              playing={video.playing}
+              song={song}
+              singerLive={singerLive ? `${singerLive.label}` : null}
+              listening={listening}
+              micStatus={mic.status}
+              micBusyWithSong={micBusyWithSong}
+              anyOctave={anyOctave}
+              onAnyOctave={(on) => {
+                // Your line was drawn for the old setting; start it fresh.
+                samples.current.length = 0
+                setAnyOctave(on)
+              }}
+              onListen={(source) => {
+                if (source === 'mic' && listening) mic.stop()
+                // Start the video once its audio is being heard, so the first notes aren't missed.
+                void song.start(source).then((ok) => {
+                  if (ok && onVideo && source !== 'screen') video.play()
+                })
+              }}
+              onSing={() => void mic.start()}
+              onPlayAndSing={() => void playAndSing()}
+              onRestart={video.restart}
+  linkForm={
+                <>
+                  <form className="video__form" onSubmit={loadLink}>
+                    <label className="visually-hidden" htmlFor="yt-link">
+                      YouTube link
+                    </label>
+                    <input id="yt-link" type="text" inputMode="url" autoComplete="off" spellCheck={false} placeholder="Or paste a YouTube link" value={link} onChange={(e) => setLink(e.target.value)} />
+                    <button type="submit" className="btn">
+                      Load
+                    </button>
+                  </form>
+                  {linkError ? <p className="video__note video__note--error">{linkError}</p> : null}
+                </>
+              }
+            />
             <div className={`video__frame ${videoId ? '' : 'video__frame--empty'}`}>
               <div ref={playerHost} className="video__player" />
-              {!videoId ? <p>No video. Paste a link above, or listen to a song playing anywhere with the buttons below.</p> : null}
             </div>
             {video.error ? <p className="video__note video__note--error">{video.error}</p> : null}
             {videoId ? (
@@ -411,8 +476,8 @@ export function App() {
             a4={a4}
             onPick={pick}
             reference={mode === 'song' ? reference : undefined}
-            lead={onVideo ? LEAD_SECONDS : 0}
             solo={mode === 'song'}
+            accuracyColours={accuracyColours}
           />
           {showDeaf ? (
             <div className="notice" role="status">
@@ -436,20 +501,30 @@ export function App() {
             </div>
           ) : null}
           {mode === 'song' && !showGate ? (
-            <div className="legend" aria-hidden="true">
+            <div className={`legend ${accuracyColours ? 'legend--graded' : ''}`} aria-hidden="true">
               <span className="legend__singer">Singer</span>
               <span className="legend__you">You</span>
+              {accuracyColours ? (
+                <span className="legend__grades">
+                  <i className="good" /> ±10¢ <i className="ok" /> ±25¢ <i className="off" /> off
+                </span>
+              ) : null}
             </div>
           ) : null}
           {paused ? <div className="stage__badge">Paused</div> : null}
+          {recording ? (
+            <div className="stage__rec" role="status">
+              <span className="live__dot" aria-hidden="true" /> REC {formatTime(recorder.elapsed)}
+            </div>
+          ) : null}
         </div>
 
         <aside className="side">
         <div className="bar">
           <div className={`score ${stats.onPitch === null ? '' : `score--${stats.onPitch >= 0.6 ? 'good' : stats.onPitch >= 0.3 ? 'ok' : 'off'}`}`} title={
               mode === 'song'
-                ? `Share of the last ${SCORE_SECONDS} seconds of the singer singing that you were within a half step of their note`
-                : `Share of the last ${SCORE_SECONDS} seconds within 10 cents of ${targetNote ? targetNote.label : 'the nearest note'}`
+                ? `Over the last ${SCORE_SECONDS} seconds, how much of the singer's held notes you were within a half step of. Fast runs and slides between notes count much less.`
+                : `Over the last ${SCORE_SECONDS} seconds, how much of your held notes were within 10 cents of ${targetNote ? targetNote.label : 'the nearest note'}. Fast runs and slides between notes count much less.`
             }>
             <strong>{stats.onPitch === null ? '—' : `${Math.round(stats.onPitch * 100)}%`}</strong>
             <span>on pitch</span>
@@ -459,6 +534,9 @@ export function App() {
             <span>avg cents</span>
           </div>
           <div className="actions">
+            <button type="button" className={`btn btn--rec ${recording ? 'btn--rec-on' : ''}`} onClick={() => void toggleRecord()} aria-pressed={recording}>
+              {recording ? `■ Stop recording · ${formatTime(recorder.elapsed)}` : '● Record'}
+            </button>
             <button type="button" className="btn" onClick={togglePause} disabled={(!listening && !songListening) || onVideo} aria-pressed={paused}>
               {paused ? '▶ Resume' : '❚❚ Pause'}
             </button>
@@ -473,8 +551,10 @@ export function App() {
           </div>
         </div>
 
+        <Takes takes={recorder.takes} status={recorder.status} onRemove={recorder.remove} />
+
         {mode === 'song' ? (
-          <SongControls
+          <SongControls section="sing"
             hasVideo={onVideo}
             playing={video.playing}
             song={song}
@@ -535,6 +615,14 @@ export function App() {
           </div>
           </>
           ) : null}
+          <details className="viewsettings">
+            <summary>
+              <span>View</span>
+              <span className="viewsettings__now">
+                {preset.range ? preset.name : `${octaves} octaves`} · {windowSeconds}s
+              </span>
+            </summary>
+            <div className="viewsettings__body">
           <label className="field">
             <span>Range</span>
             <select value={presetId} onChange={(e) => setPresetId(e.target.value)}>
@@ -576,6 +664,12 @@ export function App() {
               ))}
             </div>
           </div>
+          {mode === 'song' ? (
+            <label className="toggle">
+              <input type="checkbox" checked={accuracyColours} onChange={(e) => setAccuracyColours(e.target.checked)} />
+              <span>Colour both lines by pitch accuracy (green within 10 cents of a note, yellow within 25, red beyond)</span>
+            </label>
+          ) : null}
           <div className="field">
             <span>Time shown</span>
             <div className="row" role="radiogroup" aria-label="Time shown">
@@ -596,14 +690,18 @@ export function App() {
               ))}
             </select>
           </label>
+            </div>
+          </details>
         </section>
         </aside>
       </main>
 
       <footer className="footer">
         {mode === 'song'
-          ? 'The blue band is the singer; your line is green within 25 cents of them, yellow within a half step. Audio stays on your device.'
-          : 'Tap any lane in the roll to hear that note and aim for it. Green is within 10 cents, yellow within 25. Audio stays on your device.'}{' '}
+          ? accuracyColours
+            ? 'Now is the middle line: the singer (the line on the blue band) scrolls in from the right, and your line trails off to the left. Each is green within 10 cents of a note, yellow within 25, red beyond. Audio stays on your device.'
+            : 'Now is the middle line: the singer (cyan) scrolls in from the right, and your line (orange) trails off to the left. Audio stays on your device.'
+          : 'Now is the middle line, with your pitch trailing off to the left. Tap any lane to hear that note and aim for it. Green is within 10 cents, yellow within 25. Audio stays on your device.'}{' '}
         <a href="https://github.com/ronpicard/pitch-tracker" target="_blank" rel="noopener noreferrer">
           Source
         </a>
@@ -636,12 +734,64 @@ function MicGate({ status, onStart }: { status: MicStatus; onStart: () => void }
   )
 }
 
+function Takes({ takes, status, onRemove }: { takes: Take[]; status: string; onRemove: (id: number) => void }) {
+  if (!takes.length && status !== 'unsupported' && status !== 'error') return null
+  return (
+    <section className="panel takes" aria-label="Recordings">
+      <div className="field">
+        <span>Recordings</span>
+        {status === 'unsupported' ? <p className="hint">This browser can’t record audio.</p> : null}
+        {status === 'error' ? <p className="hint">The recording couldn’t start. Try again.</p> : null}
+        <ol className="takes__list">
+          {takes.map((take, i) => (
+            <li key={take.id} className="take">
+              <div className="take__head">
+                <strong>Take {takes.length - i}</strong>
+                <span>{formatTime(take.seconds)}</span>
+              </div>
+              <audio controls preload="metadata" src={take.url} onLoadedMetadata={fixDuration} />
+              <div className="row">
+                <a className="chip" href={take.url} download={take.name}>
+                  ⬇ Download
+                </a>
+                <button type="button" className="chip" onClick={() => onRemove(take.id)}>
+                  Delete
+                </button>
+              </div>
+            </li>
+          ))}
+        </ol>
+        <p className="hint">Recordings stay on this page until you leave it. Download the ones you want to keep.</p>
+      </div>
+    </section>
+  )
+}
+
+/**
+ * Chrome's recorded WebM carries no duration, so the player can't seek. Asking
+ * for a far-off time makes it scan to the end and learn the real length.
+ */
+function fixDuration(e: React.SyntheticEvent<HTMLAudioElement>) {
+  const audio = e.currentTarget
+  if (Number.isFinite(audio.duration)) return
+  const rewind = () => {
+    audio.removeEventListener('durationchange', rewind)
+    audio.currentTime = 0
+  }
+  audio.addEventListener('durationchange', rewind)
+  audio.currentTime = 1e101
+}
+
 function formatTime(seconds: number): string {
   const s = Math.round(seconds)
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 }
 
 type SongControlsProps = {
+  /** `hear`: step 1, getting the song's audio (top of the column). `sing`: step 2, your mic. */
+  section: 'hear' | 'sing'
+  /** The YouTube link box, shown under the listen buttons. */
+  linkForm?: React.ReactNode
   hasVideo: boolean
   playing: boolean
   song: { status: SongStatus; source: SongSource | null; stop: () => void }
@@ -657,13 +807,14 @@ type SongControlsProps = {
   onRestart: () => void
 }
 
-function SongControls({ hasVideo, playing, song, singerLive, listening, micStatus, micBusyWithSong, anyOctave, onAnyOctave, onListen, onSing, onPlayAndSing, onRestart }: SongControlsProps) {
+function SongControls({ section, linkForm, hasVideo, playing, song, singerLive, listening, micStatus, micBusyWithSong, anyOctave, onAnyOctave, onListen, onSing, onPlayAndSing, onRestart }: SongControlsProps) {
   const tabAudio = canCaptureTabAudio()
   const songOn = song.status === 'listening'
   const blocked = (song.status === 'denied' || micStatus === 'denied') && isEmbedded()
-  return (
-    <section className="panel songpanel" aria-label="Sing along">
-      <div className="field">
+  if (section === 'hear')
+    return (
+      <section className="panel songpanel" aria-label="Hear the singer">
+        <div className="field">
         <span>1 · Hear the singer</span>
         {songOn ? (
           <div className="row">
@@ -698,6 +849,11 @@ function SongControls({ hasVideo, playing, song, singerLive, listening, micStatu
                 🖥️ Listen to a tab or app
               </button>
             ) : null}
+          </div>
+        )}
+        {linkForm}
+        {songOn ? null : (
+          <div className="row">
             <button type="button" className="chip" onClick={() => onListen('mic')}>
               🎙️ Listen with the mic
             </button>
@@ -720,8 +876,17 @@ function SongControls({ hasVideo, playing, song, singerLive, listening, micStatu
                     ? 'Pick the tab playing the song (or your entire screen with system audio) and its singer’s line appears live. Keep Pitch Tracker visible beside it.'
                     : 'Play a song out loud near your phone and its singer’s line appears live.'}
         </p>
-      </div>
+        </div>
+        {blocked ? (
+          <a className="primary" href={window.location.href} target="_blank" rel="noopener noreferrer">
+            Open Pitch Tracker in its own tab
+          </a>
+        ) : null}
+      </section>
+    )
 
+  return (
+    <section className="panel songpanel" aria-label="Sing along">
       <div className="field">
         <span>2 · Sing along</span>
         <div className="row">
@@ -751,11 +916,6 @@ function SongControls({ hasVideo, playing, song, singerLive, listening, micStatu
           <span>Count any octave (sing a high part low, or a low part high)</span>
         </label>
       </div>
-      {blocked ? (
-        <a className="primary" href={window.location.href} target="_blank" rel="noopener noreferrer">
-          Open Pitch Tracker in its own tab
-        </a>
-      ) : null}
     </section>
   )
 }

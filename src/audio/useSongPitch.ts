@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { MelodyAnalyzer, MelodyTracker } from './melody'
 import { rms } from './pitch'
 import { resumeAudio } from './tone'
-import { isEmbedded, meterLevel, micBlockedByPolicy, micErrorStatus, type MicStatus, type PitchFrame } from './useMicPitch'
+import { DISPLAY_MS, isEmbedded, meterLevel, micBlockedByPolicy, micErrorStatus, type MicStatus, type PitchFrame } from './useMicPitch'
 
 /**
  * Where the song comes from:
@@ -16,6 +16,8 @@ export type SongSource = 'this-tab' | 'screen' | 'mic'
 export type SongStatus = MicStatus | 'no-audio'
 
 const SIZE = 4096
+/** Shortest gap between two analyses of the song, in ms. */
+const SONG_STEP_MS = 19
 
 /** Whether this browser can capture tab or system audio (desktop Chrome, Edge, Firefox partly). */
 export function canCaptureTabAudio(): boolean {
@@ -41,10 +43,13 @@ export function useSongPitch(options: Options = {}) {
   const optionsRef = useRef(options)
   optionsRef.current = options
   const cleanupRef = useRef<(() => void) | null>(null)
+  /** The song's audio being heard, for recording alongside your voice. */
+  const [stream, setStream] = useState<MediaStream | null>(null)
 
   const stop = useCallback(() => {
     cleanupRef.current?.()
     cleanupRef.current = null
+    setStream(null)
     setStatus('idle')
     setSource(null)
     setFrame({ frequency: null, clarity: 0, level: 0, time: performance.now() })
@@ -114,9 +119,14 @@ export function useSongPitch(options: Options = {}) {
       // The pitch belongs to the middle of the analysis window.
       const latencyMs = (SIZE / 2 / ctx.sampleRate) * 1000
       let raf = 0
+      let lastShown = 0
 
-      const tick = () => {
+      let lastRun = 0
+      const tick = (now: number) => {
         raf = requestAnimationFrame(tick)
+        // The learned melody has 20 ms steps; analysing more often (120 Hz screens) only burns CPU.
+        if (now - lastRun < SONG_STEP_MS) return
+        lastRun = now
         left.getFloatTimeDomainData(bufL)
         right.getFloatTimeDomainData(bufR)
         const result = analyzer.analyze(bufL, kind !== 'mic' && isStereo(bufL, bufR) ? bufR : undefined)
@@ -125,7 +135,11 @@ export function useSongPitch(options: Options = {}) {
         for (let i = 0; i < SIZE; i++) peak = Math.max(peak, Math.abs(bufL[i]!))
         const next: PitchFrame = { frequency, clarity: result.candidates[0]?.salience ?? 0, level: meterLevel(peak), time: performance.now() - latencyMs }
         optionsRef.current.onFrame?.(next)
-        setFrame(next)
+        // Every frame feeds the line; the readout only needs a few updates a second.
+        if (next.time - lastShown >= DISPLAY_MS) {
+          lastShown = next.time
+          setFrame(next)
+        }
       }
       raf = requestAnimationFrame(tick)
       setStatus('listening')
@@ -141,6 +155,7 @@ export function useSongPitch(options: Options = {}) {
         splitter.disconnect()
         stream.getTracks().forEach((track) => track.stop())
       }
+      setStream(stream)
       return true
     },
     [stop],
@@ -148,5 +163,5 @@ export function useSongPitch(options: Options = {}) {
 
   useEffect(() => () => cleanupRef.current?.(), [])
 
-  return { status, source, frame, start, stop }
+  return { status, source, frame, stream, start, stop }
 }

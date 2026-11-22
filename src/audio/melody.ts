@@ -227,8 +227,50 @@ export class MelodyAnalyzer {
       raw.push({ frequency: minFrequency * 2 ** (((b + shift) * BIN_CENTS) / 1200), salience: v })
     }
     raw.sort((a, b) => b.salience - a.salience)
-    return raw.slice(0, MAX_CANDIDATES).map((c) => ({ ...c, frequency: refine(c.frequency, peaks, harmonicDecay) }))
+    // A voice is rich in harmonics; keys, pads, whistles and synth leads usually
+    // are not. Weigh the strongest candidates by how many of their harmonics are
+    // really there, so a louder but plainer instrument doesn't take the line.
+    const scored = raw.slice(0, 2 * MAX_CANDIDATES).map((c) => {
+      const frequency = refine(c.frequency, peaks, harmonicDecay)
+      return { frequency, salience: c.salience * richness(frequency, peaks) ** RICHNESS_WEIGHT }
+    })
+    scored.sort((a, b) => b.salience - a.salience)
+    return scored.slice(0, MAX_CANDIDATES)
   }
+}
+
+/** Harmonics checked, and how strongly their share shapes a candidate's score. */
+const RICHNESS_HARMONICS = 12
+const RICHNESS_WEIGHT = 1
+
+/**
+ * Share (0..1] of the first harmonics of f0 that show up as spectral peaks.
+ * Harmonics above the analysed band don't count against a high note.
+ */
+export function richness(f0: number, peaks: { frequency: number; magnitude: number }[]): number {
+  const loudest = peaks.reduce((m, p) => Math.max(m, p.magnitude), 0)
+  // A harmonic counts when it is within 40 dB of the loudest peak.
+  const floor = loudest * 0.01
+  const at = (f: number) => {
+    let m = 0
+    for (const p of peaks) if (p.magnitude >= floor && Math.abs(1200 * Math.log2(p.frequency / f)) < 40) m = Math.max(m, p.magnitude)
+    return m
+  }
+  let possible = 0
+  let found = 0
+  // Peaks halfway between each of the lowest harmonics mean the real note is an
+  // octave below. All three must be there: a chord can fill one or two by chance.
+  let subOctave = 1
+  for (let h = 1; h <= RICHNESS_HARMONICS; h++) {
+    const target = h * f0
+    if (target > MAX_PEAK_FREQUENCY) break
+    possible++
+    const m = at(target)
+    if (m > 0) found++
+    if (h <= 3) subOctave = Math.min(subOctave, m > 0 ? Math.min(1, at(target - f0 / 2) / m) : 0)
+  }
+  if (!possible) return 1
+  return (Math.max(found, 1) / possible) * (1 - 0.5 * subOctave)
 }
 
 /** Sharpen a 10-cent grid estimate from the harmonics that actually sit on it. */

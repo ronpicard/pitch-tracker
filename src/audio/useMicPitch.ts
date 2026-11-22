@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { detectPitch, median, type PitchOptions } from './pitch'
 import { resumeAudio } from './tone'
 
+/** How often the readout re-renders, in ms. Pitch frames still arrive every animation frame. */
+export const DISPLAY_MS = 60
+
 export type MicStatus = 'idle' | 'starting' | 'listening' | 'denied' | 'unsupported' | 'error'
 
 export type PitchFrame = {
@@ -69,23 +72,29 @@ export function useMicPitch(options: Options = {}) {
   const optionsRef = useRef(options)
   optionsRef.current = options
   const cleanupRef = useRef<(() => void) | null>(null)
+  /** The open microphone, for recording alongside the pitch. */
+  const [stream, setStream] = useState<MediaStream | null>(null)
+  const streamRef = useRef<MediaStream | null>(null)
 
   const stop = useCallback(() => {
     cleanupRef.current?.()
     cleanupRef.current = null
+    streamRef.current = null
+    setStream(null)
     setStatus('idle')
     setFrame({ frequency: null, clarity: 0, level: 0, time: performance.now() })
   }, [])
 
-  const start = useCallback(async () => {
-    if (cleanupRef.current) return
+  /** Resolves to the open microphone stream, or null when it couldn't start. */
+  const start = useCallback(async (): Promise<MediaStream | null> => {
+    if (cleanupRef.current) return streamRef.current
     if (micBlockedByPolicy()) {
       setStatus('denied')
-      return
+      return null
     }
     if (!navigator.mediaDevices?.getUserMedia) {
       setStatus(window.isSecureContext ? 'unsupported' : 'denied')
-      return
+      return null
     }
     setStatus('starting')
     let stream: MediaStream
@@ -104,7 +113,7 @@ export function useMicPitch(options: Options = {}) {
     } catch (error) {
       console.warn('Microphone unavailable:', error)
       setStatus(micErrorStatus(error, isEmbedded()))
-      return
+      return null
     }
 
     const source = ctx.createMediaStreamSource(stream)
@@ -115,9 +124,14 @@ export function useMicPitch(options: Options = {}) {
     const recent: number[] = []
     let raf = 0
     let silentFrames = 0
+    let lastShown = 0
 
-    const tick = () => {
+    let lastRun = 0
+    const tick = (now: number) => {
       raf = requestAnimationFrame(tick)
+      // About 60 readings a second is plenty; skip extra frames on 120 Hz screens.
+      if (now - lastRun < 15) return
+      lastRun = now
       analyser.getFloatTimeDomainData(buffer)
       const { onFrame, smoothing = 5, fftSize: _f, ...pitchOptions } = optionsRef.current
       const result = detectPitch(buffer, ctx.sampleRate, pitchOptions)
@@ -139,7 +153,11 @@ export function useMicPitch(options: Options = {}) {
       for (let i = 0; i < buffer.length; i++) peak = Math.max(peak, Math.abs(buffer[i]!))
       const next: PitchFrame = { frequency, clarity: result?.clarity ?? 0, level: meterLevel(peak), time: performance.now() }
       onFrame?.(next)
-      setFrame(next)
+      // Every frame feeds the line; the readout only needs a few updates a second.
+      if (next.time - lastShown >= DISPLAY_MS) {
+        lastShown = next.time
+        setFrame(next)
+      }
     }
     raf = requestAnimationFrame(tick)
     setStatus('listening')
@@ -149,9 +167,12 @@ export function useMicPitch(options: Options = {}) {
       source.disconnect()
       stream.getTracks().forEach((track) => track.stop())
     }
+    streamRef.current = stream
+    setStream(stream)
+    return stream
   }, [])
 
   useEffect(() => () => cleanupRef.current?.(), [])
 
-  return { status, frame, start, stop }
+  return { status, frame, stream, start, stop }
 }

@@ -72,16 +72,29 @@ describe('singing against the singer', () => {
 
   it('scores only where the singer is singing', () => {
     const singer = (t: number) => (t < 1 ? 60 : null)
+    // Far enough apart that each counts as its own held moment.
     const you = [
       { t: 0.1, midi: 60.1 },
-      { t: 0.2, midi: 61 },
-      { t: 0.3, midi: null },
+      { t: 0.5, midi: 61 },
+      { t: 0.6, midi: null },
       { t: 1.5, midi: 70 },
     ]
     const stats = scoreAgainst(you, 0, singer, false)
     expect(stats.onPitch).toBe(0.5)
     expect(stats.meanCents).toBeCloseTo(55)
     expect(scoreAgainst(you, 2, singer, false).onPitch).toBeNull()
+  })
+
+  it('lets the held notes decide, not a fast run between them', () => {
+    // Singer holds C4, runs up a fifth in 0.25 s, holds G4.
+    const singer = (t: number) => (t < 1 ? 60 : t < 1.25 ? 60 + ((t - 1) / 0.25) * 7 : 67)
+    const you: { t: number; midi: number }[] = []
+    for (let t = 0; t < 2.25; t += 0.02) {
+      // You nail both held notes but smear the run a whole step flat.
+      const midi = t < 1 ? 60 : t < 1.25 ? 58 + ((t - 1) / 0.25) * 7 : 67
+      you.push({ t, midi })
+    }
+    expect(scoreAgainst(you, 0, singer, false).onPitch).toBeGreaterThan(0.95)
   })
 })
 

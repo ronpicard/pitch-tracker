@@ -8,9 +8,12 @@ import {
   midiToY,
   parseLineWidth,
   parseOctaves,
+  parseWindow,
   RANGE_PRESETS,
   resizeRange,
   scoreWindow,
+  steadiness,
+  timeAxis,
   trim,
   yToMidi,
   type Sample,
@@ -33,12 +36,18 @@ describe('roll geometry', () => {
 })
 
 describe('view settings', () => {
-  it('shows three octaves by default', () => {
-    expect(AUTO_SPAN).toBe(36)
-    expect(parseOctaves(null)).toBe(3)
+  it('shows four octaves by default', () => {
+    expect(AUTO_SPAN).toBe(48)
+    expect(parseOctaves(null)).toBe(4)
     expect(parseOctaves('4')).toBe(4)
     expect(parseOctaves('1.5')).toBe(1.5)
-    expect(parseOctaves('7')).toBe(3)
+    expect(parseOctaves('7')).toBe(4)
+  })
+
+  it('shows 60 seconds by default and ignores windows no longer offered', () => {
+    expect(parseWindow(null)).toBe(60)
+    expect(parseWindow('20')).toBe(20)
+    expect(parseWindow('10')).toBe(60)
   })
 
   it('defaults to a thin line and ignores unknown widths', () => {
@@ -105,9 +114,39 @@ describe('scoring', () => {
     expect(scoreWindow(samples, 0, 70).onPitch).toBeCloseTo(1 / 4)
   })
 
+  it('weights held notes over slides between them', () => {
+    const samples: Sample[] = []
+    // A held A3, a quick slide up a fourth, a held D4 sung 30 cents flat.
+    for (let t = 0; t < 3; t += 0.02) samples.push({ t, midi: t < 1 ? 57 : t < 1.15 ? 57 + ((t - 1) / 0.15) * 5 : 61.7 })
+    const slide = samples.findIndex((s) => s.t > 1.07)
+    expect(steadiness(samples, 10)).toBe(1)
+    expect(steadiness(samples, slide)).toBeLessThan(0.1)
+    // The slide passes through on-pitch notes but barely counts; the flat hold dominates.
+    expect(scoreWindow(samples, 1.5, null).onPitch).toBe(0)
+    expect(scoreWindow(samples, 0, null).onPitch).toBeCloseTo(1 / 3, 1)
+  })
+
+  it('keeps vibrato on a held note counting almost fully', () => {
+    const samples: Sample[] = []
+    for (let t = 0; t < 2; t += 0.02) samples.push({ t, midi: 60 + 0.3 * Math.sin(2 * Math.PI * 5.5 * t) })
+    const mean = samples.reduce((sum, _, i) => sum + steadiness(samples, i), 0) / samples.length
+    expect(mean).toBeGreaterThan(0.6)
+  })
+
   it('trims old samples', () => {
     const samples: Sample[] = [0, 1, 2, 3].map((t) => ({ t, midi: 60 }))
     trim(samples, 3, 1.5)
     expect(samples.map((s) => s.t)).toEqual([2, 3])
+  })
+})
+
+describe('timeAxis', () => {
+  it('puts now in the middle, with half the window behind and half ahead', () => {
+    const { past, ahead, xOf } = timeAxis(100, 60, 0, 600)
+    expect(past).toBe(30)
+    expect(ahead).toBe(30)
+    expect(xOf(100)).toBe(300)
+    expect(xOf(70)).toBe(0)
+    expect(xOf(130)).toBe(600)
   })
 })

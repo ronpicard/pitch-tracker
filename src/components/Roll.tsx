@@ -1,9 +1,8 @@
 import { useEffect, useRef } from 'react'
 import { isBlackKey, noteFromMidi } from '../audio/notes'
-import { accuracy, centsOff, midiToY, yToMidi, type Range, type Sample } from '../roll'
+import { accuracy, centsOff, midiToY, timeAxis, yToMidi, type Range, type Sample } from '../roll'
 
 const GUTTER = 48
-const HEAD_PAD = 18
 /** Samples further apart than this are drawn as separate phrases. */
 const MAX_GAP = 0.12
 
@@ -25,6 +24,10 @@ const COLORS = {
   singer: '#38d9ff',
   singerAhead: 'rgba(56, 217, 255, 0.5)',
   singerBand: 'rgba(56, 217, 255, 0.16)',
+  /** Accuracy colours, faded for the singer's notes still to come. */
+  goodAhead: 'rgba(61, 255, 154, 0.45)',
+  okAhead: 'rgba(255, 210, 63, 0.45)',
+  offAhead: 'rgba(255, 77, 109, 0.45)',
   /** You, in song mode, so the two lines never look alike. */
   you: '#ffa62b',
   now: 'rgba(238, 242, 255, 0.35)',
@@ -41,19 +44,19 @@ type Props = {
   onPick: (midi: number) => void
   /** The singer's line for a time span, drawn as a wide band under yours. */
   reference?: (from: number, to: number) => Sample[]
-  /** Seconds of the future shown to the right of now (to see the singer's next notes). */
-  lead?: number
   /** Your pitch line's width in CSS pixels. */
   lineWidth?: number
   /** Draw your line in one fixed colour (song mode) instead of by accuracy. */
   solo?: boolean
+  /** Song mode: colour both your line and the singer's by how close each is to a note. */
+  accuracyColours?: boolean
 }
 
-/** Canvas piano roll: note lanes up the side, your pitch drawn right to left. */
-export function Roll({ samples, now, range, windowSeconds, target, a4, onPick, reference, lead = 0, lineWidth = 1.5, solo = false }: Props) {
+/** Canvas piano roll: note lanes up the side, now in the middle, your pitch trailing off to the left. */
+export function Roll({ samples, now, range, windowSeconds, target, a4, onPick, reference, lineWidth = 1, solo = false, accuracyColours = false }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const props = useRef({ now, range, windowSeconds, target, a4, reference, lead, lineWidth, solo })
-  props.current = { now, range, windowSeconds, target, a4, reference, lead, lineWidth, solo }
+  const props = useRef({ now, range, windowSeconds, target, a4, reference, lineWidth, solo, accuracyColours })
+  props.current = { now, range, windowSeconds, target, a4, reference, lineWidth, solo, accuracyColours }
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -73,17 +76,17 @@ export function Roll({ samples, now, range, windowSeconds, target, a4, onPick, r
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 
-      const { now, range, windowSeconds, target, reference, lead, lineWidth, solo } = props.current
-      const colorOf = (s: Sample) => (solo ? COLORS.you : COLORS[accuracy(centsOff(s.midi!, target))])
+      const { now, range, windowSeconds, target, reference, lineWidth, solo, accuracyColours } = props.current
+      const graded = !solo || accuracyColours
+      const gradeOf = (midi: number) => accuracy(centsOff(midi, target))
+      const colorOf = (s: Sample) => (graded ? COLORS[gradeOf(s.midi!)] : COLORS.you)
       // Ease the visible window so range changes glide instead of jump.
       shown = { low: shown.low + (range.low - shown.low) * 0.12, high: shown.high + (range.high - shown.high) * 0.12 }
       if (Math.abs(shown.low - range.low) < 0.01) shown = { ...range }
       const lanes = shown.high - shown.low + 1
       const laneH = h / lanes
       const t = now()
-      const plotW = w - GUTTER - HEAD_PAD
-      const span = windowSeconds + lead
-      const xOf = (time: number) => GUTTER + plotW - ((t + lead - time) / span) * plotW
+      const { past, ahead, xOf } = timeAxis(t, windowSeconds, GUTTER, w)
 
       ctx.fillStyle = COLORS.bg
       ctx.fillRect(0, 0, w, h)
@@ -121,7 +124,7 @@ export function Roll({ samples, now, range, windowSeconds, target, a4, onPick, r
 
       // One-second grid moving with time.
       ctx.strokeStyle = COLORS.grid
-      for (let s = Math.ceil(t - windowSeconds); s <= t + lead; s++) {
+      for (let s = Math.ceil(t - past); s <= t + ahead; s++) {
         const x = Math.round(xOf(s)) + 0.5
         ctx.beginPath()
         ctx.moveTo(x, 0)
@@ -129,7 +132,7 @@ export function Roll({ samples, now, range, windowSeconds, target, a4, onPick, r
         ctx.stroke()
       }
 
-      if (lead > 0) {
+      {
         const x = Math.round(xOf(t)) + 0.5
         ctx.strokeStyle = COLORS.now
         ctx.lineWidth = 2
@@ -141,29 +144,29 @@ export function Roll({ samples, now, range, windowSeconds, target, a4, onPick, r
 
       // The singer: a faint band to aim for under a solid cyan line, dimmer for what is still to come.
       if (reference) {
-        const singerLine = reference(t - windowSeconds - 1, t + lead + 1)
+        const singerLine = reference(t - past - 1, t + ahead + 1)
         ctx.lineCap = 'round'
         ctx.lineJoin = 'round'
-        // One path per phrase (and per past/ahead colour) so translucent strokes have no overlaps.
-        const drawSinger = (width: number, colour: (ahead: boolean) => string) => {
+        // One path per run of the same colour, so translucent strokes have no overlaps.
+        const drawSinger = (width: number, colour: (ahead: boolean, midi: number) => string) => {
           ctx.lineWidth = width
-          let open = false
-          let ahead = false
+          let open: string | null = null
           let prevRef: Sample | null = null
           const flush = () => {
             if (open) ctx.stroke()
-            open = false
+            open = null
           }
           for (const s of singerLine) {
             const joined = s.midi !== null && prevRef?.midi != null && s.t - prevRef.t < MAX_GAP
-            if (!joined || (s.t > t) !== ahead) flush()
-            if (joined) {
-              if (!open) {
-                ahead = s.t > t
-                ctx.strokeStyle = colour(ahead)
+            if (!joined) flush()
+            else {
+              const c = colour(s.t > t, s.midi!)
+              if (c !== open) {
+                flush()
+                ctx.strokeStyle = c
                 ctx.beginPath()
                 ctx.moveTo(xOf(prevRef!.t), midiToY(prevRef!.midi!, shown, h))
-                open = true
+                open = c
               }
               ctx.lineTo(xOf(s.t), midiToY(s.midi!, shown, h))
             }
@@ -171,21 +174,13 @@ export function Roll({ samples, now, range, windowSeconds, target, a4, onPick, r
           }
           flush()
         }
-        drawSinger(Math.max(6, Math.min(laneH * 0.8, lineWidth * 4)), () => COLORS.singerBand)
-        drawSinger(Math.max(1.5, lineWidth * 1.2), (ahead) => (ahead ? COLORS.singerAhead : COLORS.singer))
-
-        // The singer's head at now, so you can see where they are this moment.
-        let head: Sample | null = null
-        for (const s of singerLine) if (s.t <= t) head = s
-        if (head?.midi != null && t - head.t < 0.2) {
-          ctx.fillStyle = COLORS.singer
-          ctx.shadowColor = COLORS.singer
-          ctx.shadowBlur = 10
-          ctx.beginPath()
-          ctx.arc(xOf(head.t), midiToY(head.midi, shown, h), Math.max(3.5, lineWidth * 1.4), 0, Math.PI * 2)
-          ctx.fill()
-          ctx.shadowBlur = 0
-        }
+        // The band marks the singer whatever the colours, so the two lines never look alike.
+        drawSinger(Math.max(6, Math.min(laneH * 0.8, 10)), () => COLORS.singerBand)
+        drawSinger(Math.max(1, lineWidth), (ahead, midi) => {
+          if (!accuracyColours) return ahead ? COLORS.singerAhead : COLORS.singer
+          const grade = gradeOf(midi)
+          return ahead ? COLORS[`${grade}Ahead`] : COLORS[grade]
+        })
       }
 
       // Pitch trace, coloured per segment by how far it is from the note.
@@ -193,43 +188,34 @@ export function Roll({ samples, now, range, windowSeconds, target, a4, onPick, r
       ctx.lineCap = 'round'
       ctx.lineJoin = 'round'
       ctx.lineWidth = lineWidth
-      // A soft glow in the segment's own colour makes the line pop off the lanes.
-      ctx.shadowBlur = lineWidth * 3
+      // A crisp line with no glow or end dot shows exactly where the pitch sits.
+      // One stroke per run of same-coloured segments keeps a minute of history cheap.
       let prev: Sample | null = null
+      let colour: string | null = null
+      const flush = () => {
+        if (colour) ctx.stroke()
+        colour = null
+      }
       for (const s of list) {
-        if (s.t < t - windowSeconds - 1) continue
+        if (s.t < t - past - 1) continue
         if (s.midi !== null && prev?.midi != null && s.t - prev.t < MAX_GAP) {
-          ctx.strokeStyle = colorOf(s)
-          ctx.shadowColor = ctx.strokeStyle
-          ctx.beginPath()
-          ctx.moveTo(xOf(prev.t), midiToY(prev.midi, shown, h))
-          ctx.lineTo(xOf(s.t), midiToY(s.midi, shown, h))
-          ctx.stroke()
+          const c = colorOf(s)
+          const x = xOf(s.t)
+          const y = midiToY(s.midi, shown, h)
+          if (c !== colour) {
+            flush()
+            colour = c
+            ctx.strokeStyle = c
+            ctx.beginPath()
+            ctx.moveTo(xOf(prev.t), midiToY(prev.midi, shown, h))
+          }
+          ctx.lineTo(x, y)
+        } else {
+          flush()
         }
         prev = s
       }
-
-      ctx.shadowBlur = 0
-
-      // Playhead dot on the latest pitch, with a halo.
-      const last = list[list.length - 1]
-      if (last?.midi != null && t - last.t < 0.2) {
-        const x = xOf(last.t)
-        const y = midiToY(last.midi, shown, h)
-        const color = colorOf(last)
-        ctx.fillStyle = color
-        ctx.globalAlpha = 0.25
-        ctx.beginPath()
-        ctx.arc(x, y, Math.max(8, lineWidth * 3.2), 0, Math.PI * 2)
-        ctx.fill()
-        ctx.globalAlpha = 1
-        ctx.shadowColor = color
-        ctx.shadowBlur = 14
-        ctx.beginPath()
-        ctx.arc(x, y, Math.max(3.5, lineWidth * 1.4), 0, Math.PI * 2)
-        ctx.fill()
-        ctx.shadowBlur = 0
-      }
+      flush()
 
       // Note gutter on top so the trace slides under it.
       ctx.fillStyle = COLORS.gutter

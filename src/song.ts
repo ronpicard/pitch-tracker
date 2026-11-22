@@ -1,7 +1,7 @@
 // Song mode: the singer's pitch line, a clock that follows a YouTube video,
 // and scoring your voice against the singer. DOM-free so it can be tested.
 
-import type { Accuracy, Sample } from './roll'
+import { speedWeight, STEADY_SPAN, steadiness, type Accuracy, type Sample } from './roll'
 
 /** Time resolution of a learned melody, in seconds. */
 export const STEP = 0.02
@@ -124,20 +124,37 @@ export type SongStats = {
   meanCents: number | null
 }
 
+/**
+ * How you did against the singer over the window. Each moment is weighted by
+ * how steady both lines are, so held notes decide the score and fast runs,
+ * riffs, and slides between notes (yours or the singer's) count little.
+ */
 export function scoreAgainst(samples: readonly Sample[], from: number, singerAt: (t: number) => number | null, anyOctave: boolean): SongStats {
-  let voiced = 0
+  let weights = 0
   let good = 0
   let total = 0
-  for (const s of samples) {
+  for (let i = 0; i < samples.length; i++) {
+    const s = samples[i]!
     if (s.t < from || s.midi === null) continue
     const singer = singerAt(s.t)
     if (singer === null) continue
+    const w = Math.min(steadiness(samples, i), singerSteadiness(singerAt, s.t, singer))
     const off = Math.abs(centsFromSinger(s.midi, singer, anyOctave))
-    voiced++
-    total += off
-    if (off <= 50) good++
+    weights += w
+    total += w * off
+    if (off <= 50) good += w
   }
-  return voiced ? { onPitch: good / voiced, meanCents: total / voiced } : { onPitch: null, meanCents: null }
+  return weights > 0 ? { onPitch: good / weights, meanCents: total / weights } : { onPitch: null, meanCents: null }
+}
+
+/** steadiness() for the singer's line, read from either side of `t`. */
+function singerSteadiness(singerAt: (t: number) => number | null, t: number, now: number): number {
+  const before = singerAt(t - STEADY_SPAN)
+  const after = singerAt(t + STEADY_SPAN)
+  const a = before ?? now
+  const b = after ?? now
+  const dt = (before === null ? 0 : STEADY_SPAN) + (after === null ? 0 : STEADY_SPAN)
+  return dt > 0 ? speedWeight(Math.abs(b - a) / dt) : 1
 }
 
 /**
