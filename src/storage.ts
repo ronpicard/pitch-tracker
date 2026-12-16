@@ -31,13 +31,28 @@ export function remove(key: string): void {
  * default is dropped so the new default applies.
  */
 const OLD_DEFAULTS: Record<string, string> = { 'pt.octaves': '3', 'pt.window': '40' }
-export const SETTINGS_VERSION = '2'
+export const SETTINGS_VERSION = '3'
+
+const VIEW_DEFAULTS = {
+  'pt.line': 'medium',
+  'pt.window': '20',
+  'pt.octaves': '2',
+  'pt.colours': '0',
+}
 
 /** Run once per settings version, before any setting is read. */
 export function migrateSettings(): void {
-  if (load('pt.settings') === SETTINGS_VERSION) return
-  // The mode is no longer remembered: the app always opens in Sing along.
-  remove('pt.mode')
-  for (const [key, old] of Object.entries(OLD_DEFAULTS)) if (load(key) === old) remove(key)
+  const version = load('pt.settings')
+  if (version === SETTINGS_VERSION) return
+  if (version !== '2') {
+    // The mode is no longer remembered: the app always opens in Sing along.
+    remove('pt.mode')
+    for (const [key, old] of Object.entries(OLD_DEFAULTS)) if (load(key) === old) remove(key)
+  }
   save('pt.settings', SETTINGS_VERSION)
+}
+
+/** Keep the same first-use view even if the browser blocks storage. */
+export function viewSetting(key: keyof typeof VIEW_DEFAULTS): string {
+  return load(key) ?? VIEW_DEFAULTS[key]
 }

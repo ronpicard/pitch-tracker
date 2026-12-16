@@ -3,7 +3,8 @@ import { clampA4, frequencyToMidi, midiToFrequency, noteFromMidi, readNote } fro
 import { useRecorder, type Take } from './audio/recorder'
 import { ToneVoice } from './audio/tone'
 import { isEmbedded, useMicPitch, type MicStatus, type PitchFrame } from './audio/useMicPitch'
-import { canCaptureTabAudio, useSongPitch, type SongSource, type SongStatus } from './audio/useSongPitch'
+import { canCaptureTabAudio, useSongPitch, type SongSource } from './audio/useSongPitch'
+import { PhraseLoop } from './components/PhraseLoop'
 import { Roll } from './components/Roll'
 import { SuiteNav } from './components/SuiteNav'
 import {
@@ -26,7 +27,8 @@ import {
   WINDOWS,
 } from './roll'
 import { centsFromSinger, MelodyTrack, octaveShift, parseYouTubeId, scoreAgainst, singAlongAccuracy } from './song'
-import { load, migrateSettings, save } from './storage'
+import { roomPhrase } from './room'
+import { viewSetting, load, migrateSettings, save } from './storage'
 import { useYouTube } from './youtube'
 
 /** History kept: the longest window plus a margin, so the left edge never runs dry. */
@@ -34,6 +36,13 @@ const KEEP_SECONDS = 65
 const SCORE_SECONDS = 10
 
 type Mode = 'voice' | 'song'
+type PracticeSource = 'youtube' | 'screen' | 'room'
+
+const practiceSources = [
+  { id: 'youtube', label: 'YouTube' },
+  { id: 'screen', label: 'Another tab' },
+  { id: 'room', label: 'In the room' },
+] as const
 
 const songKey = (id: string) => `pt.song.${id}`
 
@@ -41,24 +50,30 @@ migrateSettings()
 
 export function App() {
   const [presetId, setPresetId] = useState(() => findPreset(load('pt.range')).id)
-  const [windowSeconds, setWindowSeconds] = useState(() => parseWindow(load('pt.window')))
+  const [windowSeconds, setWindowSeconds] = useState(() => parseWindow(viewSetting('pt.window')))
   const [a4, setA4] = useState(() => clampA4(Number(load('pt.a4') ?? 440)))
   const [target, setTarget] = useState<number | null>(null)
   const [drone, setDrone] = useState(false)
   const [paused, setPaused] = useState(false)
-  const [octaves, setOctaves] = useState(() => parseOctaves(load('pt.octaves')))
-  const [lineWidth, setLineWidth] = useState<LineWidth>(() => parseLineWidth(load('pt.line')))
+  const [octaves, setOctaves] = useState(() => parseOctaves(viewSetting('pt.octaves')))
+  const [lineWidth, setLineWidth] = useState<LineWidth>(() => parseLineWidth(viewSetting('pt.line')))
   const span = Math.round(octaves * 12)
   const spanRef = useRef(span)
   spanRef.current = span
   const [autoRange, setAutoRange] = useState<Range>(() => resizeRange({ low: 52, high: 70 }, span))
   const [mode, setMode] = useState<Mode>('song') // Always opens in Sing along
+  const [practiceSource, setPracticeSource] = useState<PracticeSource>('youtube')
+  const [expanded, setExpanded] = useState(false)
+  const [phrase, setPhrase] = useState<ReturnType<typeof roomPhrase>>(null)
+  const replaying = useRef(false)
+  replaying.current = phrase !== null
+  const [roomError, setRoomError] = useState('')
   const [videoId, setVideoId] = useState<string | null>(() => parseYouTubeId(load('pt.video') ?? ''))
   const [link, setLink] = useState(() => (videoId ? `https://youtu.be/${videoId}` : ''))
   const [linkError, setLinkError] = useState<string | null>(null)
   const [anyOctave, setAnyOctave] = useState(() => load('pt.octave') !== '0')
   // Sing along: colour both lines by accuracy (on) or draw them cyan and orange (off).
-  const [accuracyColours, setAccuracyColours] = useState(() => load('pt.colours') !== '0')
+  const [accuracyColours, setAccuracyColours] = useState(() => viewSetting('pt.colours') !== '0')
   const [learned, setLearned] = useState(0)
 
   const samples = useRef<Sample[]>([])
@@ -121,14 +136,14 @@ export function App() {
       let midi = frame.frequency ? frequencyToMidi(frame.frequency, a4Ref.current) : null
       if (midi !== null && modeRef.current === 'song' && anyOctaveRef.current) {
         // Draw your line in the singer's octave so a part sung an octave away stays on screen.
-        shift.current = octaveShift(midi, track.current.at(t), shift.current)
+        shift.current = octaveShift(midi, track.current.near(t), shift.current)
         midi += 12 * shift.current
       } else {
         shift.current = 0
       }
       list.push({ t, midi })
       trim(list, t, KEEP_SECONDS)
-      if (modeRef.current === 'voice' || !onVideoRef.current) follow(midi)
+      if (modeRef.current === 'voice' || (!onVideoRef.current && !replaying.current)) follow(midi)
     },
     [timeAt, follow, videoClock],
   )
@@ -201,16 +216,16 @@ export function App() {
 
   // Keep the roll on the singer's coming notes while a video plays.
   useEffect(() => {
-    if (!onVideo) return
+    if (!onVideo && !phrase) return
     const timer = window.setInterval(() => {
-      const t = now()
+      const t = phrase ? Math.max(2, now()) : now()
       let midi: number | null = null
       // Look a little back too, so the roll follows a song while it is being learned.
-      for (let dt = -0.3; dt <= 1 && midi === null; dt += 0.1) midi = track.current.at(t + dt)
+      for (let dt = -0.3; dt <= 1 && midi === null; dt += 0.1) midi = track.current.near(t + dt)
       follow(midi)
     }, 100)
     return () => window.clearInterval(timer)
-  }, [onVideo, now, follow])
+  }, [onVideo, now, follow, phrase])
 
   // While the app is hearing the song, a newly loaded video starts by itself, so
   // switching videos with tab audio shared just keeps going.
@@ -271,12 +286,14 @@ export function App() {
 
   const clear = () => {
     samples.current.length = 0
-    if (mode === 'song' && !videoId) track.current.clear()
+    if (mode === 'song' && !videoId && !phrase) track.current.clear()
   }
 
   const loadLink = (e: React.FormEvent) => {
     e.preventDefault()
     if (!link.trim()) {
+      song.stop()
+      mic.stop()
       setVideoId(null)
       save('pt.video', '')
       setLinkError(null)
@@ -289,6 +306,7 @@ export function App() {
     }
     // Keep hearing the tab (and recording) across videos; the new one plays when it's ready.
     setLinkError(null)
+    setExpanded(false)
     setVideoId(id)
     save('pt.video', id)
   }
@@ -306,12 +324,10 @@ export function App() {
     setLearned(0)
   }
 
-  const singerAt = useCallback((t: number) => track.current.at(t), [])
+  const singerAt = useCallback((t: number) => track.current.near(t), [])
   const reference = useCallback((from: number, to: number) => track.current.between(from, to), [])
 
-  // A YouTube video plays in YouTube's own frame, so the app hears it only while
-  // this tab's audio is shared (or the mic listens). Re-check every half second
-  // while it plays unheard, to say so instead of showing an empty roll.
+  // Keep the current note readout moving if the video plays without song capture.
   const [, setTick] = useState(0)
   const playingUnheard = onVideo && video.playing && song.status !== 'listening'
   useEffect(() => {
@@ -319,7 +335,6 @@ export function App() {
     const timer = window.setInterval(() => setTick((n) => n + 1), 500)
     return () => window.clearInterval(timer)
   }, [playingUnheard])
-  const showDeaf = playingUnheard && track.current.between(now() - 1.5, now() + 0.5).every((s) => s.midi === null)
 
   const toggleRecord = async () => {
     if (recording) {
@@ -333,19 +348,12 @@ export function App() {
     recorder.start([voiceStream, song.stream])
   }
 
-  /** One tap: hear the video (tab audio, or the mic on phones), turn on your mic if possible, then play. */
-  const playAndSing = async () => {
-    const tabAudio = canCaptureTabAudio()
-    if (!tabAudio && listening) mic.stop()
-    const ok = await song.start(tabAudio ? 'this-tab' : 'mic')
-    if (!ok) return
-    if (tabAudio && !listening) await mic.start()
-    video.play()
-  }
-
   const frame = mic.frame
   const reading = frame.frequency ? readNote(frame.frequency, a4) : null
-  const singerNow = mode === 'song' ? track.current.at(now()) : null
+  // Analysis frames arrive slightly behind the playback clock. Read the last
+  // detected pitch while learning instead of sampling a future, empty slot.
+  const liveMidi = song.frame.frequency ? frequencyToMidi(song.frame.frequency, a4) : null
+  const singerNow = mode === 'song' ? (song.status === 'listening' ? liveMidi : track.current.near(now())) : null
   const userMidi = reading ? frequencyToMidi(reading.measured, a4) : null
   const cents =
     userMidi === null ? null : mode === 'song' ? (singerNow === null ? null : centsFromSinger(userMidi, singerNow, anyOctave)) : centsOff(userMidi, target)
@@ -355,13 +363,138 @@ export function App() {
   const songListening = song.status === 'listening'
   const targetNote = target !== null ? noteFromMidi(target, a4) : null
   const singerNote = singerNow !== null ? noteFromMidi(Math.round(singerNow), a4) : null
-  const songFrame = song.frame
-  const singerLive = songFrame.frequency ? readNote(songFrame.frequency, a4) : null
   const micBusyWithSong = songListening && song.source === 'mic'
-  const showGate = mode === 'voice' ? !listening : !listening && !songListening && !onVideo
+  const tabAudio = canCaptureTabAudio()
+  const starting = song.status === 'starting' || mic.status === 'starting'
+  const setup = mode === 'song' && !songListening && !listening && !recording
+  const compact = mode === 'song' && !setup && !expanded && !starting && !video.error &&
+    ((listening && (songListening || (onVideo && learned > 0) || !!phrase)) || (practiceSource === 'room' && micBusyWithSong)) && mic.status !== 'denied' && song.status !== 'denied'
+  const learningVideo = micBusyWithSong && onVideo
+  const voiceError = micErrorMessage(mic.status)
+  const songError =
+    song.status === 'no-audio' ? 'No audio was shared. Turn on Share tab audio in the sharing window and try again.'
+    : song.status === 'denied' ? 'Access was cancelled or blocked. Allow access in your browser and try again.'
+    : song.status === 'error' || song.status === 'unsupported' ? 'The singer’s audio couldn’t start in this browser.'
+    : null
+
+  const resetTimeline = () => {
+    clock.current = { origin: performance.now(), pausedAt: null }
+    samples.current.length = 0
+    shift.current = 0
+    pausedRef.current = false
+    setPaused(false)
+  }
+
+  const tryPhrase = async () => {
+    const next = phrase ?? roomPhrase(track.current, now())
+    if (!next) {
+      setRoomError('No clear notes yet. Have the singer hold a note for a moment, then try again.')
+      return
+    }
+    song.stop()
+    setExpanded(false)
+    setPhrase(next)
+    setRoomError('')
+    track.current = next.track
+    if (listening || await mic.start()) resetTimeline()
+  }
+
+  useEffect(() => {
+    if (!phrase || paused || !listening) return
+    const timer = window.setInterval(() => {
+      if (now() < phrase.end) return
+      clock.current.pausedAt = clock.current.origin + phrase.end * 1000
+      pausedRef.current = true
+      setPaused(true)
+    }, 60)
+    return () => window.clearInterval(timer)
+  }, [phrase, paused, listening, now])
+
+  const startSource = async (source: SongSource, sing: boolean) => {
+    setExpanded(false)
+    if (source === 'mic') mic.stop()
+    if (!videoId) {
+      setPhrase(null)
+      setRoomError('')
+      track.current = new MelodyTrack()
+      resetTimeline()
+    }
+    const ok = await song.start(source)
+    if (!ok) return
+    if (sing && !listening) await mic.start()
+    if (source !== 'screen' && onVideo) video.play()
+  }
+
+  const singWithSavedNotes = async () => {
+    setExpanded(false)
+    video.pause()
+    song.stop()
+    if (listening || await mic.start()) {
+      samples.current.length = 0
+      video.restart()
+    }
+  }
+
+  const chooseSource = (source: PracticeSource) => {
+    if (source === practiceSource || starting) return
+    song.stop()
+    mic.stop()
+    setPhrase(null)
+    setRoomError('')
+    track.current = new MelodyTrack()
+    resetTimeline()
+    removeVideo()
+    setLinkError(null)
+    setExpanded(false)
+    setPracticeSource(source)
+  }
+
+  const changeMode = (nextMode: Mode) => {
+    if (nextMode === mode || starting) return
+    setPhrase(null)
+    setRoomError('')
+    setDrone(false)
+    mic.stop()
+    setExpanded(false)
+    setMode(nextMode)
+  }
+
+  const practiceBar = (
+        <div className="bar">
+          <div className={`score ${stats.onPitch === null ? '' : `score--${stats.onPitch >= 0.6 ? 'good' : stats.onPitch >= 0.3 ? 'ok' : 'off'}`}`} title={
+              mode === 'song'
+                ? `Over the last ${SCORE_SECONDS} seconds, how much of the singer's held notes you were within a half step of. Fast runs and slides between notes count much less.`
+                : `Over the last ${SCORE_SECONDS} seconds, how much of your held notes were within 10 cents of ${targetNote ? targetNote.label : 'the nearest note'}. Fast runs and slides between notes count much less.`
+            }>
+            <strong>{stats.onPitch === null ? '—' : `${Math.round(stats.onPitch * 100)}%`}</strong>
+            <span>{mode === 'song' ? 'within ½ step' : 'on pitch'}</span>
+          </div>
+          <div className="score">
+            <strong>{stats.meanCents === null ? '—' : `±${Math.round(stats.meanCents)}`}</strong>
+            <span>avg cents</span>
+          </div>
+          <div className="actions">
+            <button type="button" className={`btn btn--rec ${recording ? 'btn--rec-on' : ''}`} onClick={() => void toggleRecord()} disabled={starting && !recording} aria-pressed={recording}>
+              {recording ? `■ Stop recording · ${formatTime(recorder.elapsed)}` : '● Record'}
+            </button>
+            <button type="button" className="btn" onClick={onVideo ? (video.playing ? video.pause : video.play) : togglePause} disabled={(!listening && !songListening) || !!phrase} hidden={!!phrase} aria-pressed={onVideo ? !video.playing : paused}>
+              {(onVideo ? !video.playing : paused) ? 'Resume' : 'Pause'}
+            </button>
+            <button type="button" className="btn" onClick={clear}>
+              Clear
+            </button>
+            {listening && !compact ? (
+              <button type="button" className="btn btn--quiet" onClick={mic.stop} disabled={starting}>
+                Stop mic
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+  )
 
   return (
-    <div className="app">
+    <div className={compact ? 'app focused' : 'app'}>
       <header className="topbar">
         <h1 className="brand">
           <span className="brand__mark" aria-hidden="true">〽</span> Pitch Tracker
@@ -395,76 +528,147 @@ export function App() {
       </header>
 
       <div className="modes" role="tablist" aria-label="Mode">
-        <button type="button" role="tab" aria-selected={mode === 'voice'} className={`modes__item ${mode === 'voice' ? 'modes__item--on' : ''}`} onClick={() => setMode('voice')}>
-          🎤 My voice
+        <button type="button" role="tab" aria-selected={mode === 'song'} disabled={starting} className={`modes__item ${mode === 'song' ? 'modes__item--on' : ''}`} onClick={() => changeMode('song')}>
+          Sing along
         </button>
-        <button type="button" role="tab" aria-selected={mode === 'song'} className={`modes__item ${mode === 'song' ? 'modes__item--on' : ''}`} onClick={() => setMode('song')}>
-          🎵 Sing along
+        <button type="button" role="tab" aria-selected={mode === 'voice'} disabled={starting} className={`modes__item ${mode === 'voice' ? 'modes__item--on' : ''}`} onClick={() => changeMode('voice')}>
+          My voice
         </button>
       </div>
 
-      <main className={`layout ${mode === 'song' ? 'layout--song' : ''}`}>
+      <main className={`layout${mode === 'song' ? ' layout--song' : ''}${setup ? ' layout--setup' : ''}`}>
         {mode === 'song' ? (
           <section className="video" aria-label="Song">
-            <SongControls section="hear"
-              hasVideo={onVideo}
-              playing={video.playing}
-              song={song}
-              singerLive={singerLive ? `${singerLive.label}` : null}
-              listening={listening}
-              micStatus={mic.status}
-              micBusyWithSong={micBusyWithSong}
-              anyOctave={anyOctave}
-              onAnyOctave={(on) => {
-                // Your line was drawn for the old setting; start it fresh.
-                samples.current.length = 0
-                setAnyOctave(on)
-              }}
-              onListen={(source) => {
-                if (source === 'mic' && listening) mic.stop()
-                // Start the video once its audio is being heard, so the first notes aren't missed.
-                void song.start(source).then((ok) => {
-                  if (ok && onVideo && source !== 'screen') video.play()
-                })
-              }}
-              onSing={() => void mic.start()}
-              onPlayAndSing={() => void playAndSing()}
-              onRestart={video.restart}
-  linkForm={
+            {!setup && !starting && (compact || expanded) && (
+              <div className="practice-tools">
+                <button className="chip" type="button" onClick={() => setExpanded(!expanded)} disabled={starting}>
+                  {compact ? 'Setup' : 'Back to practice'}
+                </button>
+                {compact && roomError && <p role="alert" className="video__note video__note--error">{roomError}</p>}
+            {compact && practiceSource === 'room' && <button type="button" className="chip chip--on" onClick={() => void tryPhrase()}>{phrase ? 'Try again' : 'My turn'}</button>}
+                {compact && listening && <button className="chip" type="button" onClick={mic.stop}>Stop mic</button>}
+                {compact && songListening && <button type="button" className="chip" onClick={song.stop}>Stop {micBusyWithSong ? 'listening' : 'sharing'}</button>}
+                {compact && onVideo && <button type="button" className="chip" onClick={video.restart}>Restart video</button>}
+              </div>
+            )}
+
+            {compact && roomError && <p role="alert" className="video__note video__note--error">{roomError}</p>}
+            {compact && practiceSource === 'room' && !phrase && <p className="hint">Have your friend sing alone. Choose My turn to follow their last 15 seconds of notes.</p>}
+            {compact && onVideo && songListening && <p className="hint">Following live. Replay a section to see the singer’s notes ahead.</p>}
+            {compact && onVideo && !songListening && <p className="hint">Following saved notes. Open Setup to learn a new section.</p>}
+            <section className="source-card" aria-labelledby="source-title">
+              <h2 id="source-title">{setup ? 'Who are you singing with?' : 'Practice source'}</h2>
+              <div className="sources" role="group" aria-label="Singer source">
+                {practiceSources.filter(({ id }) => id !== 'screen' || tabAudio).map(({ id, label }) => (
+                  <button key={id} type="button" className="chip" aria-pressed={practiceSource === id} disabled={starting} onClick={() => chooseSource(id)}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {practiceSource === 'youtube' && (
                 <>
                   <form className="video__form" onSubmit={loadLink}>
-                    <label className="visually-hidden" htmlFor="yt-link">
-                      YouTube link
-                    </label>
-                    <input id="yt-link" type="text" inputMode="url" autoComplete="off" spellCheck={false} placeholder="Or paste a YouTube link" value={link} onChange={(e) => setLink(e.target.value)} />
-                    <button type="submit" className="btn">
-                      Load
-                    </button>
+                    <label className="visually-hidden" htmlFor="yt-link">Paste YouTube link</label>
+                    <input id="yt-link" type="text" inputMode="url" autoComplete="off" spellCheck={false} placeholder="Paste YouTube link" value={link} onChange={(e) => setLink(e.target.value)} disabled={starting} />
+                    <button type="submit" className="btn" disabled={starting || !link.trim()}>Load video</button>
                   </form>
-                  {linkError ? <p className="video__note video__note--error">{linkError}</p> : null}
+                  {linkError && <p className="video__note video__note--error" role="alert">{linkError}</p>}
+                  {!videoId && <p className="hint">Choose a song with a clear lead vocal. Headphones help the mic hear just you.</p>}
+                  {video.status === 'loading' && <p className="hint" role="status">Loading video…</p>}
+                  {onVideo && (
+                    <>
+                      {!songListening && !listening && tabAudio && (
+                        <p className="hint">In the sharing window, choose this tab and turn on Share tab audio. Wear headphones so your mic hears your voice clearly.</p>
+                      )}
+                      {learningVideo
+                        ? <p className="hint">Learning the melody. Stay quiet for this pass, then put on headphones and choose Sing with saved notes.</p>
+                        : !tabAudio && !songListening && !listening && <p className="hint">To learn with the mic, play the video out loud and stay quiet. Then sing with the saved melody using headphones.</p>}
+                      <div className="row">
+                        {!songListening && tabAudio && (
+                          <button type="button" className="primary" disabled={starting} onClick={() => void startSource('this-tab', true)}>Share audio &amp; sing</button>
+                        )}
+                        {!songListening && tabAudio && !listening && (
+                          <button type="button" className="chip" disabled={starting} onClick={() => void startSource('this-tab', false)}>Listen only</button>
+                        )}
+                        {!songListening && !listening && (
+                          <button type="button" className={tabAudio ? 'chip' : 'primary'} disabled={starting} onClick={() => void startSource('mic', false)}>Learn with the mic</button>
+                        )}
+                        {learned > 0 && !listening && (learningVideo || !songListening) && (
+                          <button type="button" className={learningVideo ? 'primary' : 'chip'} disabled={starting} onClick={() => void singWithSavedNotes()}>Sing with saved notes</button>
+                        )}
+                        {listening && <button type="button" className="chip" disabled={starting} onClick={video.restart}>Restart video</button>}
+                      </div>
+                    </>
+                  )}
                 </>
-              }
-            />
+              )}
+              {practiceSource === 'screen' && (
+                <>
+                  <p className="hint">Play the song in another tab. In the sharing window, select that tab and turn on Share tab audio. Use headphones so your mic hears your voice clearly.</p>
+                  {!songListening && <button type="button" className="primary" disabled={starting} onClick={() => void startSource('screen', true)}>Share another tab &amp; sing</button>}
+                </>
+              )}
+              {practiceSource === 'room' && (
+                <>
+                  <p className="hint">{phrase
+                    ? 'Follow the saved notes after the two-second count-in. Only the pitch pattern is kept for this exercise.'
+                    : songListening ? 'Let the other person sing alone, then choose My turn. The last 15 seconds of notes will become your guide.'
+                    : 'Take turns with a friend. Let them sing a short phrase, then match their notes on the screen. One microphone can’t separate two voices.'}</p>
+                  {!compact && roomError && <p role="alert" className="video__note video__note--error">{roomError}</p>}
+                  {(songListening || phrase) && <button className="primary" type="button" disabled={starting} onClick={() => void tryPhrase()}>{phrase ? 'Try again' : 'My turn'}</button>}
+                  {!songListening && <button type="button" className={phrase ? 'chip' : 'primary'} disabled={starting} onClick={() => void startSource('mic', false)}>{phrase ? 'New phrase' : 'Listen to the singer'}</button>}
+                </>
+              )}
+              {(!setup || starting) && <><div className="row source-status">
+                <span role="status">Singer audio · {phrase ? 'Saved phrase' : songListening ? 'Listening' : song.status === 'starting' ? 'Connecting…' : 'Off'}</span>
+                {songListening && <button type="button" className="chip" disabled={starting} onClick={song.stop}>Stop singer audio</button>}
+              </div>
+              <div className="row source-status">
+                <span role="status">Your mic · {listening ? 'On' : mic.status === 'starting' ? 'Starting…' : micBusyWithSong ? 'Used for singer audio' : 'Off'}</span>
+                {!listening && songListening && !micBusyWithSong && <button type="button" className="primary" disabled={starting} onClick={() => void mic.start()}>Turn on my mic</button>}
+              </div>
+              </>}
+              {songError && <p className="video__note video__note--error" role="alert">{songError}</p>}
+              {playingUnheard && !learned && <p role="status" className="hint">The video is playing without pitch tracking. {tabAudio ? 'Share this tab with audio to follow the singer.' : 'Choose Learn with the mic to hear the singer.'}</p>}
+              {voiceError && <p className="video__note video__note--error" role="alert">{voiceError}</p>}
+              {isEmbedded() && <a className="chip" href={window.location.href} target="_blank" rel="noopener noreferrer">Open Pitch Tracker in its own tab</a>}
+            </section>
             <div className={`video__frame ${videoId ? '' : 'video__frame--empty'}`}>
               <div ref={playerHost} className="video__player" />
             </div>
-            {video.error ? <p className="video__note video__note--error">{video.error}</p> : null}
-            {videoId ? (
+            {video.error && <p className="video__note video__note--error" role="alert">{video.error}</p>}
+            {onVideo && <PhraseLoop key={videoId} position={video.position} seek={video.seek} playing={video.playing} ended={video.ended} />}
+            {videoId && (
               <p className="video__note">
-                {learned > 0 ? `Singer’s notes learned for ${formatTime(learned)} of this video.` : 'The singer’s notes haven’t been learned yet. Listen to the song once to learn them.'}{' '}
-                {learned > 0 ? (
-                  <button type="button" className="linkish" onClick={forgetMelody}>
-                    Forget
-                  </button>
-                ) : null}
-                <button type="button" className="linkish" onClick={removeVideo}>
-                  Remove video
-                </button>
+                {learned > 0 ? `Singer’s notes saved for ${formatTime(learned)} of this video.` : 'No singer notes saved yet.'}{' '}
+                {learned > 0 && <button type="button" className="linkish" onClick={forgetMelody} disabled={starting}>Forget notes</button>}
+                <button type="button" className="linkish" disabled={starting} onClick={() => { song.stop(); mic.stop(); removeVideo() }}>Remove video</button>
               </p>
-            ) : null}
+            )}
           </section>
         ) : null}
 
+        {setup && (
+          <section className="guide-example" aria-label="Pitch matching example">
+            <h2>How to read the lines</h2>
+            <svg viewBox="0 0 320 108" role="img" aria-label="Your example notes rise toward the singer’s notes">
+              <path d="M10 46 H96 L113 30 H220" fill="none" stroke="#55ddff" strokeWidth="4" strokeLinecap="round" />
+              <path d="M10 84 Q50 80 80 84 T119 70 L168 64 Q192 61 220 30" fill="none" stroke="#ffa066" strokeWidth="4" strokeLinecap="round" />
+              <text x="232" y="30" fill="#55ddff">Singer</text>
+              <text x="232" y="56" fill="#ffa066">You</text>
+            </svg>
+            <p>In this example your voice starts low. Sing a little higher until the two lines meet.</p>
+          </section>
+        )}
+
+        <div className="practice">
+          {mode === 'song' && !setup && (
+            <div className="coach">
+              <span className="coach__singer">Singer <strong>{singerNote?.label ?? '—'}</strong></span>
+              <span className="coach__you">You <strong>{listening ? (reading?.label ?? '—') : '—'}</strong></span>
+              <strong className="coach__cue">{phrase && paused ? 'Phrase complete' : phrase && now() < 2 ? 'Get ready · ' + Math.ceil(2 - now()) : !listening ? 'Listening to the singer' : !singerNote ? 'Waiting for a singer note' : cents === null ? 'Sing a note' : Math.abs(cents) <= 25 ? 'On pitch' : cents < 0 ? 'Sing higher ↑' : 'Sing lower ↓'}</strong>
+            </div>
+          )}
         <div className="stage">
           <Roll
             samples={samples}
@@ -479,28 +683,12 @@ export function App() {
             solo={mode === 'song'}
             accuracyColours={accuracyColours}
           />
-          {showDeaf ? (
-            <div className="notice" role="status">
-              <p>
-                <strong>🔇 The app can’t hear this video yet.</strong> It plays in YouTube’s own player, and your browser only lets the app hear it when you share this tab’s audio.
-              </p>
-              <button type="button" className="chip chip--on" onClick={() => void playAndSing()}>
-                {canCaptureTabAudio() ? '🎧 Share the audio and sing along' : '🎙️ Listen with the mic'}
-              </button>
-            </div>
-          ) : null}
-          {showGate ? (
+          {mode === 'voice' && !listening && (
             <div className="stage__overlay">
-              {mode === 'voice' ? (
-                <MicGate status={mic.status} onStart={() => void mic.start()} />
-              ) : (
-                <div className="gate">
-                  <p>Load a YouTube video, or listen to a song playing anywhere, to see the singer’s notes. Then sing along and compare.</p>
-                </div>
-              )}
+              <MicGate status={mic.status} onStart={() => void mic.start()} />
             </div>
-          ) : null}
-          {mode === 'song' && !showGate ? (
+          )}
+          {mode === 'song' && !setup ? (
             <div className={`legend ${accuracyColours ? 'legend--graded' : ''}`} aria-hidden="true">
               <span className="legend__singer">Singer</span>
               <span className="legend__you">You</span>
@@ -511,75 +699,19 @@ export function App() {
               ) : null}
             </div>
           ) : null}
-          {paused ? <div className="stage__badge">Paused</div> : null}
+          {paused && !phrase ? <div className="stage__badge">Paused</div> : null}
           {recording ? (
             <div className="stage__rec" role="status">
               <span className="live__dot" aria-hidden="true" /> REC {formatTime(recorder.elapsed)}
             </div>
           ) : null}
         </div>
-
-        <aside className="side">
-        <div className="bar">
-          <div className={`score ${stats.onPitch === null ? '' : `score--${stats.onPitch >= 0.6 ? 'good' : stats.onPitch >= 0.3 ? 'ok' : 'off'}`}`} title={
-              mode === 'song'
-                ? `Over the last ${SCORE_SECONDS} seconds, how much of the singer's held notes you were within a half step of. Fast runs and slides between notes count much less.`
-                : `Over the last ${SCORE_SECONDS} seconds, how much of your held notes were within 10 cents of ${targetNote ? targetNote.label : 'the nearest note'}. Fast runs and slides between notes count much less.`
-            }>
-            <strong>{stats.onPitch === null ? '—' : `${Math.round(stats.onPitch * 100)}%`}</strong>
-            <span>on pitch</span>
-          </div>
-          <div className="score">
-            <strong>{stats.meanCents === null ? '—' : `±${Math.round(stats.meanCents)}`}</strong>
-            <span>avg cents</span>
-          </div>
-          <div className="actions">
-            <button type="button" className={`btn btn--rec ${recording ? 'btn--rec-on' : ''}`} onClick={() => void toggleRecord()} aria-pressed={recording}>
-              {recording ? `■ Stop recording · ${formatTime(recorder.elapsed)}` : '● Record'}
-            </button>
-            <button type="button" className="btn" onClick={togglePause} disabled={(!listening && !songListening) || onVideo} aria-pressed={paused}>
-              {paused ? '▶ Resume' : '❚❚ Pause'}
-            </button>
-            <button type="button" className="btn" onClick={clear}>
-              Clear
-            </button>
-            {listening ? (
-              <button type="button" className="btn btn--quiet" onClick={mic.stop}>
-                Stop mic
-              </button>
-            ) : null}
-          </div>
+        {mode === 'song' && practiceBar}
         </div>
 
+        <aside className="side">
+        {mode === 'voice' && practiceBar}
         <Takes takes={recorder.takes} status={recorder.status} onRemove={recorder.remove} />
-
-        {mode === 'song' ? (
-          <SongControls section="sing"
-            hasVideo={onVideo}
-            playing={video.playing}
-            song={song}
-            singerLive={singerLive ? `${singerLive.label}` : null}
-            listening={listening}
-            micStatus={mic.status}
-            micBusyWithSong={micBusyWithSong}
-            anyOctave={anyOctave}
-            onAnyOctave={(on) => {
-              // Your line was drawn for the old setting; start it fresh.
-              samples.current.length = 0
-              setAnyOctave(on)
-            }}
-            onListen={(source) => {
-              if (source === 'mic' && listening) mic.stop()
-              // Start the video once its audio is being heard, so the first notes aren't missed.
-              void song.start(source).then((ok) => {
-                if (ok && onVideo && source !== 'screen') video.play()
-              })
-            }}
-            onSing={() => void mic.start()}
-            onPlayAndSing={() => void playAndSing()}
-            onRestart={video.restart}
-          />
-        ) : null}
 
         <section className="panel" aria-label="Settings">
           {mode === 'voice' ? (
@@ -615,6 +747,12 @@ export function App() {
           </div>
           </>
           ) : null}
+          {mode === 'song' && (
+            <label className="toggle">
+              <input type="checkbox" checked={anyOctave} onChange={(e) => { samples.current.length = 0; setAnyOctave(e.target.checked) }} />
+              <span>Count any octave</span>
+            </label>
+          )}
           <details className="viewsettings">
             <summary>
               <span>View</span>
@@ -697,7 +835,7 @@ export function App() {
       </main>
 
       <footer className="footer">
-        {mode === 'song'
+        {setup ? 'Pitch analysis runs on your device.' : mode === 'song'
           ? accuracyColours
             ? 'Now is the middle line: the singer (the line on the blue band) scrolls in from the right, and your line trails off to the left. Each is green within 10 cents of a note, yellow within 25, red beyond. Audio stays on your device.'
             : 'Now is the middle line: the singer (cyan) scrolls in from the right, and your line (orange) trails off to the left. Audio stays on your device.'
@@ -708,6 +846,13 @@ export function App() {
       </footer>
     </div>
   )
+}
+
+function micErrorMessage(status: MicStatus) {
+  if (status === 'denied') return 'Microphone access was denied. Allow it in your browser’s site settings and try again.'
+  if (status === 'unsupported') return 'No microphone was found, or this browser can’t record audio.'
+  if (status === 'error') return 'The microphone couldn’t start. Try again.'
+  return null
 }
 
 function MicGate({ status, onStart }: { status: MicStatus; onStart: () => void }) {
@@ -724,11 +869,9 @@ function MicGate({ status, onStart }: { status: MicStatus; onStart: () => void }
   return (
     <div className="gate">
       <button type="button" className="primary" onClick={onStart} disabled={status === 'starting'}>
-        {status === 'starting' ? 'Starting…' : '🎤 Start singing'}
+        {status === 'starting' ? 'Starting…' : 'Start singing'}
       </button>
-      {status === 'denied' ? <p>Microphone access was denied. Allow it in your browser’s site settings and try again.</p> : null}
-      {status === 'unsupported' ? <p>No microphone was found, or this browser can’t record audio.</p> : null}
-      {status === 'error' ? <p>The microphone couldn’t start. Try again.</p> : null}
+      {micErrorMessage(status) && <p>{micErrorMessage(status)}</p>}
       {status === 'idle' ? <p>Sing, hum, or play one note at a time.</p> : null}
     </div>
   )
@@ -785,137 +928,4 @@ function fixDuration(e: React.SyntheticEvent<HTMLAudioElement>) {
 function formatTime(seconds: number): string {
   const s = Math.round(seconds)
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
-}
-
-type SongControlsProps = {
-  /** `hear`: step 1, getting the song's audio (top of the column). `sing`: step 2, your mic. */
-  section: 'hear' | 'sing'
-  /** The YouTube link box, shown under the listen buttons. */
-  linkForm?: React.ReactNode
-  hasVideo: boolean
-  playing: boolean
-  song: { status: SongStatus; source: SongSource | null; stop: () => void }
-  singerLive: string | null
-  listening: boolean
-  micStatus: MicStatus
-  micBusyWithSong: boolean
-  anyOctave: boolean
-  onAnyOctave: (on: boolean) => void
-  onListen: (source: SongSource) => void
-  onSing: () => void
-  onPlayAndSing: () => void
-  onRestart: () => void
-}
-
-function SongControls({ section, linkForm, hasVideo, playing, song, singerLive, listening, micStatus, micBusyWithSong, anyOctave, onAnyOctave, onListen, onSing, onPlayAndSing, onRestart }: SongControlsProps) {
-  const tabAudio = canCaptureTabAudio()
-  const songOn = song.status === 'listening'
-  const blocked = (song.status === 'denied' || micStatus === 'denied') && isEmbedded()
-  if (section === 'hear')
-    return (
-      <section className="panel songpanel" aria-label="Hear the singer">
-        <div className="field">
-        <span>1 · Hear the singer</span>
-        {songOn ? (
-          <div className="row">
-            <span className="live">
-              <span className="live__dot" aria-hidden="true" />
-              {song.source === 'mic' ? 'Listening through the mic' : song.source === 'this-tab' ? 'Listening to the video' : 'Listening to shared audio'}
-              {singerLive ? ` · ${singerLive}` : ''}
-            </span>
-            <button type="button" className="chip" onClick={song.stop}>
-              Stop
-            </button>
-          </div>
-        ) : (
-          <div className="row">
-            {hasVideo ? (
-              <button
-                type="button"
-                className="chip chip--on"
-                onClick={onPlayAndSing}
-                title={tabAudio ? 'Share this tab’s audio, turn on your mic, and play the video' : 'Listen to the video through the mic and play it'}
-              >
-                {tabAudio ? '▶ Play & sing along' : '▶ Play & learn the notes'}
-              </button>
-            ) : null}
-            {hasVideo && tabAudio ? (
-              <button type="button" className="chip" onClick={() => onListen('this-tab')} title="Share this tab with its audio so the app can hear the video, without your mic">
-                🎧 Listen only
-              </button>
-            ) : null}
-            {!hasVideo && tabAudio ? (
-              <button type="button" className="chip" onClick={() => onListen('screen')} title="Share another tab or your screen with its audio, e.g. Spotify or a music app">
-                🖥️ Listen to a tab or app
-              </button>
-            ) : null}
-          </div>
-        )}
-        {linkForm}
-        {songOn ? null : (
-          <div className="row">
-            <button type="button" className="chip" onClick={() => onListen('mic')}>
-              🎙️ Listen with the mic
-            </button>
-          </div>
-        )}
-        <p className="hint">
-          {song.status === 'no-audio'
-            ? 'Nothing to hear: tick “Share tab audio” (or “Share system audio”) in the sharing window and try again.'
-            : song.status === 'denied' && !isEmbedded()
-              ? 'Sharing was cancelled or blocked.'
-              : song.status === 'unsupported' || song.status === 'error'
-                ? 'The song’s audio couldn’t be opened in this browser. Try “Listen with the mic”.'
-                : songOn
-                  ? null
-                  : hasVideo
-                  ? tabAudio
-                    ? 'In the sharing window choose this tab and keep “Share tab audio” on; wear headphones. The singer’s line (cyan) and yours (orange) draw together, and the singer’s notes are saved, so next time you see them coming.'
-                    : 'The mic listens to the video playing out loud and saves the singer’s notes. Then put on headphones and sing along on the next play.'
-                  : tabAudio
-                    ? 'Pick the tab playing the song (or your entire screen with system audio) and its singer’s line appears live. Keep Pitch Tracker visible beside it.'
-                    : 'Play a song out loud near your phone and its singer’s line appears live.'}
-        </p>
-        </div>
-        {blocked ? (
-          <a className="primary" href={window.location.href} target="_blank" rel="noopener noreferrer">
-            Open Pitch Tracker in its own tab
-          </a>
-        ) : null}
-      </section>
-    )
-
-  return (
-    <section className="panel songpanel" aria-label="Sing along">
-      <div className="field">
-        <span>2 · Sing along</span>
-        <div className="row">
-          {listening ? (
-            <span className="live">
-              <span className="live__dot" aria-hidden="true" />
-              Your mic is on
-            </span>
-          ) : (
-            <button type="button" className="chip chip--on" onClick={onSing} disabled={micBusyWithSong || micStatus === 'starting'}>
-              🎤 Sing along
-            </button>
-          )}
-          {hasVideo ? (
-            <button type="button" className="chip" onClick={onRestart}>
-              ⏮ {playing ? 'Restart song' : 'Play from the start'}
-            </button>
-          ) : null}
-        </div>
-        <p className="hint">
-          {micBusyWithSong
-            ? 'The mic is listening to the song. Once its notes are learned, stop it, put on headphones, and sing.'
-            : 'Use headphones so the mic hears only you.'}
-        </p>
-        <label className="toggle">
-          <input type="checkbox" checked={anyOctave} onChange={(e) => onAnyOctave(e.target.checked)} />
-          <span>Count any octave (sing a high part low, or a low part high)</span>
-        </label>
-      </div>
-    </section>
-  )
 }

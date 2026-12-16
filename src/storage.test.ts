@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { load, migrateSettings, save, SETTINGS_VERSION } from './storage'
+import { viewSetting, load, migrateSettings, save, SETTINGS_VERSION } from './storage'
 
 // A minimal in-memory localStorage for the node test environment.
 beforeEach(() => {
@@ -38,4 +38,23 @@ describe('migrateSettings', () => {
     migrateSettings()
     expect(load('pt.window')).toBe('40')
   })
+})
+
+it('initializes the practice view without changing existing preferences', () => {
+  save('pt.settings', '2')
+  save('pt.window', '40')
+  save('pt.colours', '1')
+  migrateSettings()
+  expect(load('pt.window')).toBe('40')
+  expect(load('pt.colours')).toBe('1')
+  expect(viewSetting('pt.line')).toBe('medium')
+  expect(viewSetting('pt.octaves')).toBe('2')
+})
+
+it('provides practice defaults without local storage', () => {
+  Object.defineProperty(window, 'localStorage', { get() { throw new Error('blocked') } })
+  expect(viewSetting('pt.window')).toBe('20')
+  expect(viewSetting('pt.colours')).toBe('0')
+  expect(viewSetting('pt.octaves')).toBe('2')
+  expect(viewSetting('pt.line')).toBe('medium')
 })

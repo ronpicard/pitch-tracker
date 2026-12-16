@@ -16,6 +16,21 @@ describe('MelodyTrack', () => {
     expect(track.at(2)).toBeNull()
   })
 
+  it('uses the nearest note within 40 ms for missing slots and preserves silence', () => {
+    const track = new MelodyTrack()
+    track.set(1, 60.25)
+    track.set(1.08, 64.5)
+    track.set(1.1, null)
+
+    expect(track.near(1)).toBe(60.25)
+    expect(track.near(1.02)).toBe(60.25)
+    expect(track.near(1.04)).toBe(60.25)
+    expect(track.near(1.06)).toBe(64.5)
+    expect(track.near(0.96)).toBe(60.25)
+    expect(track.near(0.94)).toBeNull()
+    expect(track.near(1.1)).toBeNull()
+  })
+
   it('lists heard slots in a time range', () => {
     const track = new MelodyTrack()
     for (let t = 0; t < 1; t += STEP) track.set(t, t < 0.5 ? 62 : null)

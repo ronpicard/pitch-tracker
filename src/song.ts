@@ -35,6 +35,20 @@ export class MelodyTrack {
     return v === undefined || Number.isNaN(v) ? null : v
   }
 
+  near(t: number): number | null {
+    if (this.has(t)) return this.at(t)
+
+    const slot = Math.round(t / STEP)
+    for (let offset = 1; offset <= 2; offset++) {
+      const earlier = (slot - offset) * STEP
+      if (this.has(earlier)) return this.at(earlier)
+
+      const later = (slot + offset) * STEP
+      if (this.has(later)) return this.at(later)
+    }
+    return null
+  }
+
   has(t: number): boolean {
     return this.slots.has(Math.round(t / STEP))
   }

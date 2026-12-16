@@ -1,6 +1,6 @@
 // The YouTube IFrame Player, loaded on demand when a link is added. The video
 // plays in YouTube's own embedded player (nothing is downloaded); the app
-// only reads the playback position so the singer's line stays in sync.
+// reads the playback position to keep the singer's line in sync.
 
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { VideoClock } from './song'
@@ -84,6 +84,7 @@ export type PlayerStatus = 'idle' | 'loading' | 'ready' | 'error'
 export function useYouTube(host: RefObject<HTMLDivElement | null>, videoId: string | null, onVideoChange?: (id: string) => void) {
   const [status, setStatus] = useState<PlayerStatus>('idle')
   const [error, setError] = useState<string | null>(null)
+  const [ended, setEnded] = useState(false)
   const [playing, setPlaying] = useState(false)
   const player = useRef<YTPlayer | null>(null)
   const ready = useRef(false)
@@ -125,6 +126,7 @@ export function useYouTube(host: RefObject<HTMLDivElement | null>, videoId: stri
         onChange.current?.(id)
       }
       const state = p.getPlayerState()
+      setEnded(state === 0)
       const isPlaying = state === PLAYING
       clock.current.report(p.getCurrentTime(), isPlaying, performance.now(), p.getPlaybackRate())
       setPlaying(isPlaying || state === BUFFERING)
@@ -175,6 +177,7 @@ export function useYouTube(host: RefObject<HTMLDivElement | null>, videoId: stri
       shown.current = null
       element.replaceChildren()
       setPlaying(false)
+      setEnded(false)
     }
   }, [host, hasVideo])
 
@@ -195,6 +198,20 @@ export function useYouTube(host: RefObject<HTMLDivElement | null>, videoId: stri
     player.current?.seekTo(0, true)
     player.current?.playVideo()
   }, [])
+  const seek = useCallback((seconds: number) => {
+    const p = player.current
+    if (!p || !ready.current || !Number.isFinite(seconds)) return
+    const duration = p.getDuration()
+    const target = Math.max(0, seconds)
+    p.seekTo(Number.isFinite(duration) && duration > 0 ? Math.min(target, duration) : target, true)
+    p.playVideo()
+  }, [])
+  const position = useCallback(() => {
+    const p = player.current
+    if (!p || !ready.current) return 0
+    const seconds = p.getCurrentTime()
+    return Number.isFinite(seconds) ? Math.max(0, seconds) : 0
+  }, [])
 
-  return { status, error, playing, clock, play, pause, restart }
+  return { status, error, playing, ended, clock, play, pause, restart, seek, position }
 }

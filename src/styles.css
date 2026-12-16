@@ -961,28 +961,6 @@ h2 {
   padding: 8px 14px;
 }
 
-@media (min-width: 1024px) {
-  .layout--song {
-    grid-template-areas:
-      'stage video'
-      'stage side';
-    grid-template-rows: auto 1fr;
-  }
-
-  .layout--song .stage {
-    grid-area: stage;
-  }
-
-  .layout--song .video {
-    grid-area: video;
-  }
-
-  .layout--song .side {
-    grid-area: side;
-    position: static;
-  }
-}
-
 .notice {
   position: absolute;
   top: 44px;
@@ -1247,4 +1225,345 @@ a.chip {
 
 .legend__grades .off {
   background: var(--bad);
+}
+
+/* ---- Sing-along setup and practice ---- */
+
+.layout--song {
+  --singer: #55ddff;
+  --you: #ffa066;
+  --song-surface: #101725;
+  --song-edge: #29344b;
+}
+
+.app:has(.layout--setup) .readout {
+  display: none;
+}
+
+@media (min-width: 640px) {
+  .app:has(.layout--setup) .topbar {
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  }
+}
+
+.layout--setup .practice,
+.layout--setup .bar,
+.layout--setup .side > .panel:not(.takes),
+.layout--setup .side:not(:has(.takes)),
+.source-status:empty {
+  display: none;
+}
+
+.layout--song > .side {
+  position: static;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.source-card,
+.guide-example,
+.coach {
+  min-width: 0;
+  border: 1px solid var(--song-edge);
+  border-radius: var(--radius);
+  background: var(--song-surface);
+}
+
+.source-card {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+}
+
+.source-card > h2,
+.guide-example > h2 {
+  margin: 0;
+  color: var(--text);
+}
+
+.layout--setup .source-card,
+.guide-example {
+  padding: clamp(16px, 3vw, 32px);
+}
+
+.layout--setup .source-card > h2 {
+  font-size: clamp(1.4rem, 3vw, 2rem);
+  letter-spacing: -0.035em;
+  text-transform: none;
+}
+
+.sources {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 3px;
+  padding: 4px;
+  border: 1px solid var(--song-edge);
+  border-radius: 13px;
+  background: var(--bg);
+}
+
+.sources .chip {
+  min-height: 42px;
+  padding: 5px 3px;
+  border-color: transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.78rem;
+  line-height: 1.25;
+}
+
+.sources .chip[aria-pressed='true'] {
+  border-color: #634639;
+  background: #292033;
+  color: #ffbd8f;
+}
+
+.source-card .video__form input {
+  width: 100%;
+  border-radius: 10px;
+}
+
+.source-card .video__form .btn {
+  flex: none;
+  padding-inline: 13px;
+  border: 0;
+  border-radius: 10px;
+  background: linear-gradient(115deg, var(--accent), var(--accent-2));
+  color: var(--accent-ink);
+}
+
+.source-card .video__form .btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.source-card .row {
+  min-width: 0;
+}
+
+.source-status {
+  justify-content: space-between;
+}
+
+.source-status .live {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.source-card .primary {
+  padding: 10px 14px;
+  font-size: 0.92rem;
+}
+
+.guide-example {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+}
+
+.guide-example svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  padding: 10px;
+  border-radius: 12px;
+  background: repeating-linear-gradient(#0b101c 0 27px, #1b2639 28px);
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.guide-example p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+  line-height: 1.55;
+}
+
+.layout--song:not(.layout--setup) .practice {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+
+.coach {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  padding: 10px 14px;
+  font-size: 0.83rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.coach__singer {
+  color: var(--singer);
+}
+
+.coach__you {
+  color: var(--you);
+}
+
+.coach span > strong {
+  margin-left: 4px;
+  font-size: 1.1rem;
+}
+
+.coach__cue {
+  margin-inline-start: auto;
+  font-size: clamp(1.05rem, 2vw, 1.6rem);
+  letter-spacing: -0.02em;
+}
+
+.layout--song .stage {
+  height: clamp(260px, 56dvh, 660px);
+  min-height: 0;
+  border-color: var(--song-edge);
+  box-shadow: none;
+}
+
+.layout--song .panel {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.layout--song .viewsettings__body {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+}
+
+.layout--song .legend {
+  max-width: calc(100% - 62px);
+  flex-wrap: wrap;
+  gap: 2px 10px;
+}
+
+.phrase-loop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--song-edge);
+  border-radius: 12px;
+  background: var(--song-surface);
+  font-variant-numeric: tabular-nums;
+}
+
+.phrase-loop .chip[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+@media (min-width: 760px) {
+  .layout--song {
+    grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr);
+    grid-template-areas: 'practice video' 'practice side';
+    grid-template-rows: auto 1fr;
+    align-items: start;
+  }
+
+  .layout--song > .video {
+    grid-area: video;
+  }
+
+  .layout--song > .practice {
+    grid-area: practice;
+  }
+
+  .layout--song > .side {
+    grid-area: side;
+  }
+
+  .layout--setup.layout--song {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    grid-template-areas: 'video guide' 'side side';
+    grid-template-rows: auto;
+    max-width: 1000px;
+    margin: clamp(20px, 5vh, 60px) auto 0;
+    gap: 24px;
+  }
+
+  .layout--setup > .guide-example {
+    grid-area: guide;
+  }
+}
+
+@media (max-width: 380px) {
+  .app:has(.layout--song) {
+    padding-inline: 12px;
+  }
+
+  .app:has(.layout--song) .readout__detail {
+    min-width: 0;
+  }
+
+  .source-card .video__form {
+    display: grid;
+  }
+
+  .coach__cue {
+    margin-inline-start: 0;
+    flex-basis: 100%;
+  }
+}
+
+@media (max-height: 500px) and (orientation: landscape) {
+  .layout--song:not(.layout--setup) {
+    grid-template-columns: minmax(0, 1.5fr) minmax(230px, 1fr);
+    grid-template-areas: 'practice video' 'side side';
+    grid-template-rows: auto;
+  }
+
+  .layout--song:not(.layout--setup) > .video {
+    grid-area: video;
+  }
+
+  .layout--song:not(.layout--setup) > .practice {
+    grid-area: practice;
+  }
+
+  .layout--song:not(.layout--setup) > .side {
+    grid-area: side;
+  }
+
+  .layout--song .video__frame:not(.video__frame--empty) {
+    order: -1;
+  }
+
+  .layout--song .stage {
+    height: max(190px, calc(100dvh - 150px));
+  }
+}
+
+.focused .source-card,.focused .video__note:not(.video__note--error) {display:none}
+.practice-tools {display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.practice-tools .chip {min-height:40px;padding:7px 12px}
+.layout--song .practice .bar {display:flex;flex-wrap:wrap;align-items:stretch;gap:8px}
+.layout--song .practice .bar .actions {flex:1 1 230px;margin:0;gap:6px}
+.layout--song .practice .bar .score {flex:1 0 88px}
+.layout--song .practice .bar .actions .btn {min-height:44px}
+.layout--song .coach__cue {font-size:clamp(1rem,1.7vw,1.4rem)}
+.layout--song .video__form input::placeholder {color:#b0bbd2}
+.layout--song .video__form .btn:disabled {opacity:.72}
+.source-card .source-status {font-size:.86rem}
+.phrase-loop summary {cursor:pointer;font-weight:600;line-height:1.8}
+.phrase-loop .row {margin-top:8px}
+.phrase-loop p {font-size:.85rem;margin:8px 0}
+.practice,.source-card,.video__form {min-width:0}
+@media(min-width:760px){
+ .app:has(.layout--setup) .modes {margin-inline:auto}
+ .layout--song .practice {position:sticky;top:10px}
+ .layout--song .practice .stage {height:clamp(290px,calc(100dvh - 340px),720px)}
+ .layout--setup .source-card {align-content:center;min-height:286px}
+}
+@media(max-width:759px), (max-height:500px){
+ .focused .topbar,.focused .modes {display:none}
+ .focused {padding-top:10px}
+ .focused .video {gap:6px}
+ .focused .practice-tools .chip {font-size:.78rem;padding:6px 9px;min-height:38px}
+ .focused .practice .stage {height:clamp(240px,41dvh,480px)}
+ .focused .coach {padding:8px;gap:4px 9px}
+ .focused .coach__cue {font-size:1rem}
+ .focused .layout {gap:9px}
+}
+@media(max-height:500px) and (orientation:landscape){
+ .focused .practice .stage {height:calc(100dvh - 86px)}
 }
