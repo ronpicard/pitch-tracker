@@ -397,6 +397,20 @@ main {
   accent-color: var(--accent);
 }
 
+.mix__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.mix__row input {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+}
+
 @media (max-width: 560px) {
   .brand {
     font-size: 1.05rem;

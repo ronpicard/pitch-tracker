@@ -29,7 +29,7 @@ In **My voice**, choose **Start singing**, allow the microphone, and sing, hum, 
 
 - Open **View** to change the range, number of octaves, line thickness, time shown, or A4 reference pitch. When a preference is missing, the app uses medium lines, a 20-second window, two octaves, and plain singer and voice colors in Sing along. You can turn on **Colour both lines by pitch accuracy** for green within 10 cents, yellow within 25, and red beyond.
 - **Pause** pauses the loaded video or freezes the live roll, and **Clear** clears the roll.
-- **Record** captures your mic and mixes in song audio when the app is receiving it. Choose **Stop recording** to finish. Play or **Download** your take from **Recordings**. Downloads are WebM in Chrome, Edge, and Firefox and M4A in Safari. Download takes before leaving the page.
+- **Record** captures your mic and mixes in song audio when the app is receiving it. Your voice is boosted to sit level with the song; move **Recording mix** toward **Voice** or **Song** to change the balance, also during a take. The song is only in the take while its tab audio is shared and playing with sound, so turn it down in the YouTube player or your headphones instead of muting the tab. Choose **Stop recording** to finish. Play or **Download** your take from **Recordings**. Downloads are WebM in Chrome, Edge, and Firefox and M4A in Safari. Download takes before leaving the page.
 
 ## How it works
 
@@ -39,7 +39,7 @@ In **My voice**, choose **Start singing**, allow the microphone, and sing, hum, 
 - The microphone is opened with echo cancellation, noise suppression, and auto gain turned off. Audio is analysed on your device and never sent anywhere.
 - The singer's pitch in a full mix is found by predominant-melody extraction, after Salamon and Gómez's Melodia: spectral peaks of a 4096-sample window are weighted by an A-weighting curve (which pushes the bass down), every candidate pitch from 75 to 1100 Hz is scored by summing the harmonics that line up above it, the strongest candidates are re-weighted by how many of their harmonics are really present (a voice is rich in harmonics, where keys, pads, and synth leads usually are not) and marked down when strong peaks sit halfway between their lowest harmonics (a sign the real note is an octave below), and a tracker follows one line through the candidates, preferring small moves so a loud chord or bass note doesn't pull it away. With stereo tab or system audio, only sound panned to the centre (where lead vocals sit) is analysed, which removes hard-panned guitars and keys.
 - Scores weight each moment by how fast the pitch is moving across ±120 ms (wide enough to average out vibrato): a moment moving 3 semitones a second counts half, and a fast run almost nothing. In Sing along the slower of your line and the singer's decides.
-- Recordings use the browser's MediaRecorder on a mix of your mic and the song's audio, made on the same Web Audio context as the pitch detection.
+- Recordings use the browser's MediaRecorder on a mix of your mic and the song's audio, made on the same Web Audio context as the pitch detection. Because the mic runs without auto gain, the mix lifts the voice by about 16 dB through a limiter that holds loud notes back, and lowers the song by 8 dB; pitch detection still reads the untouched mic.
 - With a video, every pitch is stamped with the video's playback time, read from the YouTube IFrame Player API and interpolated between its coarse position reports, and stored per video in 20 ms steps in your browser's local storage.
 
 ## Development
@@ -59,7 +59,7 @@ npm test
 npm run build
 ```
 
-`npm test` runs 92 Vitest unit tests covering note math, pitch detection on synthetic signals, singer detection in synthetic mixes (a melody over bass and chords, over a louder hard-panned instrument, over a louder keyboard or piano melody, and in a full band with drums), learned-melody storage, the video clock, YouTube link parsing, roll geometry and the centred time axis, range following, steadiness-weighted scoring, settings migration, recording formats, and microphone error handling. Pushing to `main` runs the tests, builds, and deploys to GitHub Pages through `.github/workflows/deploy.yml`.
+`npm test` runs 100 Vitest unit tests covering note math, pitch detection on synthetic signals, singer detection in synthetic mixes (a melody over bass and chords, over a louder hard-panned instrument, over a louder keyboard or piano melody, and in a full band with drums), learned-melody storage, the video clock, YouTube link parsing, roll geometry and the centred time axis, range following, steadiness-weighted scoring, settings migration, recording formats and mix levels, and microphone error handling. Pushing to `main` runs the tests, builds, and deploys to GitHub Pages through `.github/workflows/deploy.yml`.
 
 When embedded on another site whose iframe blocks the microphone or screen sharing, the app offers a link to open itself in its own tab.
 

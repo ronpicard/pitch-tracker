@@ -30,6 +30,7 @@ All notable changes to Pitch Tracker are documented in this file, following the 
 
 ### Fixed
 
+- Your voice was nearly inaudible in a recording made with a song, because the mic (which runs without auto gain) was mixed far below the song's level. The voice is now boosted and limited, the song is turned down, and a new **Recording mix** slider sets the balance between them, also during a take.
 - In Sing along on desktops, the YouTube link box overflowed the side column.
 - Pressing play on a pasted YouTube video showed no singer line, because the app can only hear the video while the tab's audio is shared. A new **Play & sing along** button shares the audio, turns on your mic, and starts the video in one tap, and a notice now explains when a video is playing unheard.
 

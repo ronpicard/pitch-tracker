@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { clampA4, frequencyToMidi, midiToFrequency, noteFromMidi, readNote } from './audio/notes'
-import { useRecorder, type Take } from './audio/recorder'
+import { parseBalance, useRecorder, type Take } from './audio/recorder'
 import { ToneVoice } from './audio/tone'
 import { isEmbedded, useMicPitch, type MicStatus, type PitchFrame } from './audio/useMicPitch'
 import { canCaptureTabAudio, useSongPitch, type SongSource } from './audio/useSongPitch'
@@ -172,8 +172,11 @@ export function App() {
     [timeAt, follow, videoClock],
   )
   const song = useSongPitch({ onFrame: onSongFrame })
-  // Records your mic mixed with the song whenever the app is hearing it.
-  const recorder = useRecorder([mic.stream, song.stream])
+  // Records your voice mixed with the song whenever the app is hearing it. A
+  // mic that is listening to the room is a voice-level input, not a full-level song.
+  const [balance, setBalance] = useState(() => parseBalance(load('pt.mix')))
+  const roomStream = song.source === 'mic' ? song.stream : null
+  const recorder = useRecorder(mic.stream ?? roomStream, roomStream ? null : song.stream, balance)
   const recording = recorder.status === 'recording'
 
   useEffect(() => save('pt.range', presetId), [presetId])
@@ -186,6 +189,7 @@ export function App() {
   useEffect(() => save('pt.a4', String(a4)), [a4])
   useEffect(() => save('pt.octave', anyOctave ? '1' : '0'), [anyOctave])
   useEffect(() => save('pt.colours', accuracyColours ? '1' : '0'), [accuracyColours])
+  useEffect(() => save('pt.mix', String(balance)), [balance])
 
   // A new mode or video starts a fresh timeline: unpause and drop your old line.
   // Each video keeps its own learned melody; with no video the singer's line is live only.
@@ -345,7 +349,8 @@ export function App() {
     // Turn the mic on to record, unless it is busy listening to the song.
     if (!voiceStream && !(song.status === 'listening' && song.source === 'mic')) voiceStream = await mic.start()
     if (!voiceStream && !song.stream) return
-    recorder.start([voiceStream, song.stream])
+    if (song.source === 'mic') recorder.start(voiceStream ?? song.stream, null)
+    else recorder.start(voiceStream, song.stream)
   }
 
   const frame = mic.frame
@@ -751,6 +756,24 @@ export function App() {
             <label className="toggle">
               <input type="checkbox" checked={anyOctave} onChange={(e) => { samples.current.length = 0; setAnyOctave(e.target.checked) }} />
               <span>Count any octave</span>
+            </label>
+          )}
+          {mode === 'song' && (
+            <label className="field mix">
+              <span>Recording mix</span>
+              <div className="mix__row">
+                <span>Voice</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={balance}
+                  onChange={(e) => setBalance(parseBalance(e.target.value))}
+                  aria-valuetext={balance === 0.5 ? 'Even' : balance < 0.5 ? 'More voice' : 'More song'}
+                />
+                <span>Song</span>
+              </div>
             </label>
           )}
           <details className="viewsettings">
