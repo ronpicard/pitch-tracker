@@ -57,6 +57,7 @@ export function App() {
   const [paused, setPaused] = useState(false)
   const [octaves, setOctaves] = useState(() => parseOctaves(viewSetting('pt.octaves')))
   const [lineWidth, setLineWidth] = useState<LineWidth>(() => parseLineWidth(viewSetting('pt.line')))
+  const [classic, setClassic] = useState(() => load('pt.classic') === '1')
   const span = Math.round(octaves * 12)
   const spanRef = useRef(span)
   spanRef.current = span
@@ -182,6 +183,7 @@ export function App() {
   useEffect(() => save('pt.range', presetId), [presetId])
   useEffect(() => save('pt.window', String(windowSeconds)), [windowSeconds])
   useEffect(() => save('pt.line', lineWidth), [lineWidth])
+  useEffect(() => save('pt.classic', classic ? '1' : '0'), [classic])
   useEffect(() => {
     save('pt.octaves', String(octaves))
     setAutoRange((r) => resizeRange(r, span))
@@ -681,6 +683,7 @@ export function App() {
             range={range}
             windowSeconds={windowSeconds}
             lineWidth={LINE_WIDTHS[lineWidth]}
+            classic={classic}
             target={mode === 'song' ? null : target}
             a4={a4}
             onPick={pick}
@@ -825,6 +828,10 @@ export function App() {
               ))}
             </div>
           </div>
+          <label className="toggle">
+            <input type="checkbox" checked={classic} onChange={(e) => setClassic(e.target.checked)} />
+            <span>Classic layout</span>
+          </label>
           {mode === 'song' ? (
             <label className="toggle">
               <input type="checkbox" checked={accuracyColours} onChange={(e) => setAccuracyColours(e.target.checked)} />
@@ -862,7 +869,7 @@ export function App() {
           ? accuracyColours
             ? 'Now is the middle line: the singer (the line on the blue band) scrolls in from the right, and your line trails off to the left. Each is green within 10 cents of a note, yellow within 25, red beyond. Audio stays on your device.'
             : 'Now is the middle line: the singer (cyan) scrolls in from the right, and your line (orange) trails off to the left. Audio stays on your device.'
-          : 'Now is the middle line, with your pitch trailing off to the left. Tap any lane to hear that note and aim for it. Green is within 10 cents, yellow within 25. Audio stays on your device.'}{' '}
+          : `${classic ? 'Your pitch starts at the middle line' : 'Your pitch appears beside the highlighted note on the right'} and scrolls left. Tap any lane to hear that note and aim for it. Green is within 10 cents, yellow within 25. Audio stays on your device.`}{' '}
         <a href="https://github.com/ronpicard/pitch-tracker" target="_blank" rel="noopener noreferrer">
           Source
         </a>

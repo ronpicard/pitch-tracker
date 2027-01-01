@@ -14,6 +14,8 @@ const COLORS = {
   gutter: '#10162b',
   label: '#eef2ff',
   labelMuted: '#8a98c2',
+  activeLabel: '#65f5cc',
+  activeLane: 'rgba(101, 245, 204, 0.10)',
   target: 'rgba(255, 166, 43, 0.2)',
   targetLine: '#ffa62b',
   good: '#3dff9a',
@@ -50,13 +52,15 @@ type Props = {
   solo?: boolean
   /** Song mode: colour both your line and the singer's by how close each is to a note. */
   accuracyColours?: boolean
+  /** Original left-hand scale and centered playhead. */
+  classic?: boolean
 }
 
-/** Canvas piano roll: note lanes up the side, now in the middle, your pitch trailing off to the left. */
-export function Roll({ samples, now, range, windowSeconds, target, a4, onPick, reference, lineWidth = 1, solo = false, accuracyColours = false }: Props) {
+/** Canvas piano roll with a note scale and a scrolling pitch history. */
+export function Roll({ samples, now, range, windowSeconds, target, a4, onPick, reference, lineWidth = 1, solo = false, accuracyColours = false, classic = false }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const props = useRef({ now, range, windowSeconds, target, a4, reference, lineWidth, solo, accuracyColours })
-  props.current = { now, range, windowSeconds, target, a4, reference, lineWidth, solo, accuracyColours }
+  const props = useRef({ now, range, windowSeconds, target, a4, reference, lineWidth, solo, accuracyColours, classic })
+  props.current = { now, range, windowSeconds, target, a4, reference, lineWidth, solo, accuracyColours, classic }
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -76,7 +80,7 @@ export function Roll({ samples, now, range, windowSeconds, target, a4, onPick, r
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 
-      const { now, range, windowSeconds, target, reference, lineWidth, solo, accuracyColours } = props.current
+      const { now, range, windowSeconds, target, reference, lineWidth, solo, accuracyColours, classic } = props.current
       const graded = !solo || accuracyColours
       const gradeOf = (midi: number) => accuracy(centsOff(midi, target))
       const colorOf = (s: Sample) => (graded ? COLORS[gradeOf(s.midi!)] : COLORS.you)
@@ -86,7 +90,13 @@ export function Roll({ samples, now, range, windowSeconds, target, a4, onPick, r
       const lanes = shown.high - shown.low + 1
       const laneH = h / lanes
       const t = now()
-      const { past, ahead, xOf } = timeAxis(t, windowSeconds, GUTTER, w)
+      const plotLeft = classic ? GUTTER : 0
+      const plotWidth = w - GUTTER
+      const plotRight = plotLeft + plotWidth
+      const { past, ahead, xOf } = timeAxis(t, windowSeconds, plotLeft, plotRight, classic || Boolean(reference))
+      const list = samples.current ?? []
+      const latest = list[list.length - 1]
+      const active = !classic && latest?.midi != null && Math.abs(t - latest.t) < MAX_GAP ? Math.round(latest.midi) : null
 
       ctx.fillStyle = COLORS.bg
       ctx.fillRect(0, 0, w, h)
@@ -96,18 +106,22 @@ export function Roll({ samples, now, range, windowSeconds, target, a4, onPick, r
         const y = midiToY(m, shown, h)
         if (isBlackKey(m)) {
           ctx.fillStyle = COLORS.laneBlack
-          ctx.fillRect(GUTTER, y - laneH / 2, w - GUTTER, laneH)
+          ctx.fillRect(plotLeft, y - laneH / 2, plotWidth, laneH)
         }
         if (m === target) {
           ctx.fillStyle = COLORS.target
-          ctx.fillRect(GUTTER, y - laneH / 2, w - GUTTER, laneH)
+          ctx.fillRect(plotLeft, y - laneH / 2, plotWidth, laneH)
+        }
+        if (m === active) {
+          ctx.fillStyle = COLORS.activeLane
+          ctx.fillRect(plotLeft, y - laneH / 2, plotWidth, laneH)
         }
         const pc = ((m % 12) + 12) % 12
         ctx.strokeStyle = pc === 0 ? COLORS.lineC : COLORS.line
         ctx.lineWidth = 1
         ctx.beginPath()
-        ctx.moveTo(GUTTER, Math.round(y + laneH / 2) + 0.5)
-        ctx.lineTo(w, Math.round(y + laneH / 2) + 0.5)
+        ctx.moveTo(plotLeft, Math.round(y + laneH / 2) + 0.5)
+        ctx.lineTo(plotRight, Math.round(y + laneH / 2) + 0.5)
         ctx.stroke()
       }
 
@@ -116,8 +130,8 @@ export function Roll({ samples, now, range, windowSeconds, target, a4, onPick, r
         ctx.strokeStyle = COLORS.targetLine
         ctx.setLineDash([6, 6])
         ctx.beginPath()
-        ctx.moveTo(GUTTER, y)
-        ctx.lineTo(w, y)
+        ctx.moveTo(plotLeft, y)
+        ctx.lineTo(plotRight, y)
         ctx.stroke()
         ctx.setLineDash([])
       }
@@ -184,7 +198,6 @@ export function Roll({ samples, now, range, windowSeconds, target, a4, onPick, r
       }
 
       // Pitch trace, coloured per segment by how far it is from the note.
-      const list = samples.current ?? []
       ctx.lineCap = 'round'
       ctx.lineJoin = 'round'
       ctx.lineWidth = lineWidth
@@ -217,10 +230,11 @@ export function Roll({ samples, now, range, windowSeconds, target, a4, onPick, r
       }
       flush()
 
-      // Note gutter on top so the trace slides under it.
+      // Paint the scale over any trace extending beyond the visible window.
       ctx.fillStyle = COLORS.gutter
-      ctx.fillRect(0, 0, GUTTER, h)
-      ctx.textAlign = 'right'
+      const labelX = classic ? GUTTER - 8 : plotRight + GUTTER / 2
+      ctx.fillRect(classic ? 0 : plotRight, 0, GUTTER, h)
+      ctx.textAlign = classic ? 'right' : 'center'
       ctx.textBaseline = 'middle'
       const fontSize = Math.max(9, Math.min(13, laneH * 0.62))
       for (let m = Math.floor(shown.low) - 1; m <= Math.ceil(shown.high) + 1; m++) {
@@ -228,10 +242,17 @@ export function Roll({ samples, now, range, windowSeconds, target, a4, onPick, r
         if (y < -laneH || y > h + laneH) continue
         const note = noteFromMidi(m)
         const black = isBlackKey(m)
-        if (black && laneH < 12) continue
-        ctx.font = `${m === target || note.name === 'C' ? 700 : 500} ${black ? fontSize - 1 : fontSize}px system-ui, sans-serif`
-        ctx.fillStyle = m === target ? COLORS.targetLine : black ? COLORS.labelMuted : COLORS.label
-        ctx.fillText(note.label, GUTTER - 8, y)
+        if (black && laneH < 12 && m !== active) continue
+        const bold = m === active || m === target || note.name === 'C'
+        ctx.font = `${bold ? 700 : 500} ${black && m !== active ? fontSize - 1 : fontSize}px system-ui, sans-serif`
+        if (m === active) {
+          ctx.fillStyle = COLORS.activeLabel
+          ctx.fillRect(plotRight, y - laneH / 2, GUTTER, laneH)
+          ctx.fillStyle = COLORS.bg
+        } else {
+          ctx.fillStyle = m === target ? COLORS.targetLine : black ? COLORS.labelMuted : COLORS.label
+        }
+        ctx.fillText(note.label, labelX, y)
       }
     }
     raf = requestAnimationFrame(draw)

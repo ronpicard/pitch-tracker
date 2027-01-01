@@ -17,9 +17,10 @@ All notable changes to Pitch Tracker are documented in this file, following the 
 
 ### Changed
 
+- **My voice** shows the full pitch history up to the right edge. Note labels appear on the right and highlight your current note. Enable **Classic layout** under **View** to restore the original display.
 - The app always opens in **Sing along**, and the roll shows 4 octaves and 60 seconds by default. Octaves and time you had left at the old defaults (3 octaves, 40 seconds) switch to the new ones once; choices you changed are kept.
 - Listening to a song and your mic at once is much lighter on the browser, so a YouTube video loads and plays smoothly alongside both lines: the readout refreshes a few times a second instead of on every frame, and the roll draws each phrase as one line.
-- Now is the middle of the roll: your line trails off to the left, and in Sing along the singer's coming notes fill the right half, up to half the time shown ahead (was three seconds).
+- In **Sing along** and **Classic layout**, now is the middle of the roll: your line trails off to the left, and in Sing along the singer's coming notes fill the right half, up to half the time shown ahead (was three seconds).
 - **On pitch** and **avg cents** count the notes you land on and hold. Fast runs, riffs, and slides between notes (yours or the singer's) count much less, so a quick run no longer drags the score down.
 - The singer's line follows the voice more reliably over instruments: a louder keyboard or piano melody no longer takes the line over, and the singer's line jumps up an octave less often.
 - **Time shown** offers 20, 40, or 60 seconds (was 5, 10, or 20).

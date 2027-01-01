@@ -21,7 +21,7 @@ The app learns the strongest melody as the video plays and saves the notes in yo
 
 ## Track your own voice or instrument
 
-In **My voice**, choose **Start singing**, allow the microphone, and sing, hum, or play one note at a time. The header shows the note, frequency, and distance in cents. Tap a lane to hear its note and set it as your target. Tap again to clear it or use **−** and **+** to move by a semitone. **Play target** repeats the note, and **Drone** holds it while you practice. Wear headphones when using the drone.
+In **My voice**, choose **Start singing**, allow the microphone, and sing, hum, or play one note at a time. Your pitch appears at the right edge beside the highlighted note and scrolls left. Enable **Classic layout** under **View** to restore the centred playhead and left-hand labels without live highlighting. The browser remembers your choice. The header shows the note, frequency, and distance in cents. Tap a lane to hear its note and set it as your target. Tap again to clear it or use **−** and **+** to move by a semitone. **Play target** repeats the note, and **Drone** holds it while you practice. Wear headphones when using the drone.
 
 **On pitch** shows how much of the last 10 seconds you spent within 10 cents of your target or the nearest note. **Avg cents** shows your average distance. Held notes count more than fast runs and slides.
 
@@ -59,7 +59,7 @@ npm test
 npm run build
 ```
 
-`npm test` runs 100 Vitest unit tests covering note math, pitch detection on synthetic signals, singer detection in synthetic mixes (a melody over bass and chords, over a louder hard-panned instrument, over a louder keyboard or piano melody, and in a full band with drums), learned-melody storage, the video clock, YouTube link parsing, roll geometry and the centred time axis, range following, steadiness-weighted scoring, settings migration, recording formats and mix levels, and microphone error handling. Pushing to `main` runs the tests, builds, and deploys to GitHub Pages through `.github/workflows/deploy.yml`.
+`npm test` runs Vitest unit tests covering note math, pitch detection on synthetic signals, singer detection in synthetic mixes (a melody over bass and chords, over a louder hard-panned instrument, over a louder keyboard or piano melody, and in a full band with drums), learned-melody storage, the video clock, YouTube link parsing, roll geometry and both time axis layouts, range following, steadiness-weighted scoring, settings migration, recording formats and mix levels, and microphone error handling. Pushing to `main` runs the tests, builds, and deploys to GitHub Pages through `.github/workflows/deploy.yml`.
 
 When embedded on another site whose iframe blocks the microphone or screen sharing, the app offers a link to open itself in its own tab.
 
