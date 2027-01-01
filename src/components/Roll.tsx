@@ -46,6 +46,7 @@ type Props = {
   onPick: (midi: number) => void
   /** The singer's line for a time span, drawn as a wide band under yours. */
   reference?: (from: number, to: number) => Sample[]
+  singerMidi?: number | null
   /** Your pitch line's width in CSS pixels. */
   lineWidth?: number
   /** Draw your line in one fixed colour (song mode) instead of by accuracy. */
@@ -57,10 +58,10 @@ type Props = {
 }
 
 /** Canvas piano roll with a note scale and a scrolling pitch history. */
-export function Roll({ samples, now, range, windowSeconds, target, a4, onPick, reference, lineWidth = 1, solo = false, accuracyColours = false, classic = false }: Props) {
+export function Roll({ samples, now, range, windowSeconds, target, a4, onPick, reference, singerMidi, lineWidth = 1, solo = false, accuracyColours = false, classic = false }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const props = useRef({ now, range, windowSeconds, target, a4, reference, lineWidth, solo, accuracyColours, classic })
-  props.current = { now, range, windowSeconds, target, a4, reference, lineWidth, solo, accuracyColours, classic }
+  const props = useRef({ now, range, windowSeconds, target, a4, reference, singerMidi, lineWidth, solo, accuracyColours, classic })
+  props.current = { now, range, windowSeconds, target, a4, reference, singerMidi, lineWidth, solo, accuracyColours, classic }
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -80,7 +81,7 @@ export function Roll({ samples, now, range, windowSeconds, target, a4, onPick, r
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 
-      const { now, range, windowSeconds, target, reference, lineWidth, solo, accuracyColours, classic } = props.current
+      const { now, range, windowSeconds, target, reference, singerMidi, lineWidth, solo, accuracyColours, classic } = props.current
       const graded = !solo || accuracyColours
       const gradeOf = (midi: number) => accuracy(centsOff(midi, target))
       const colorOf = (s: Sample) => (graded ? COLORS[gradeOf(s.midi!)] : COLORS.you)
@@ -93,10 +94,14 @@ export function Roll({ samples, now, range, windowSeconds, target, a4, onPick, r
       const plotLeft = classic ? GUTTER : 0
       const plotWidth = w - GUTTER
       const plotRight = plotLeft + plotWidth
-      const { past, ahead, xOf } = timeAxis(t, windowSeconds, plotLeft, plotRight, classic || Boolean(reference))
+      const { past, ahead, xOf } = timeAxis(t, windowSeconds, plotLeft, plotRight, classic)
       const list = samples.current ?? []
       const latest = list[list.length - 1]
       const active = !classic && latest?.midi != null && Math.abs(t - latest.t) < MAX_GAP ? Math.round(latest.midi) : null
+
+      const singerNote = !classic && reference && singerMidi != null ? Math.round(singerMidi) : null
+      const micLabel = reference ? COLORS.you : COLORS.activeLabel
+      const micLane = reference ? COLORS.target : COLORS.activeLane
 
       ctx.fillStyle = COLORS.bg
       ctx.fillRect(0, 0, w, h)
@@ -112,8 +117,8 @@ export function Roll({ samples, now, range, windowSeconds, target, a4, onPick, r
           ctx.fillStyle = COLORS.target
           ctx.fillRect(plotLeft, y - laneH / 2, plotWidth, laneH)
         }
-        if (m === active) {
-          ctx.fillStyle = COLORS.activeLane
+        if (m === active || m === singerNote) {
+          ctx.fillStyle = m === singerNote ? COLORS.singerBand : micLane
           ctx.fillRect(plotLeft, y - laneH / 2, plotWidth, laneH)
         }
         const pc = ((m % 12) + 12) % 12
@@ -242,12 +247,17 @@ export function Roll({ samples, now, range, windowSeconds, target, a4, onPick, r
         if (y < -laneH || y > h + laneH) continue
         const note = noteFromMidi(m)
         const black = isBlackKey(m)
-        if (black && laneH < 12 && m !== active) continue
-        const bold = m === active || m === target || note.name === 'C'
-        ctx.font = `${bold ? 700 : 500} ${black && m !== active ? fontSize - 1 : fontSize}px system-ui, sans-serif`
-        if (m === active) {
-          ctx.fillStyle = COLORS.activeLabel
+        const highlighted = m === active || m === singerNote
+        if (black && laneH < 12 && !highlighted) continue
+        const bold = highlighted || m === target || note.name === 'C'
+        ctx.font = `${bold ? 700 : 500} ${black && !highlighted ? fontSize - 1 : fontSize}px system-ui, sans-serif`
+        if (highlighted) {
+          ctx.fillStyle = m === singerNote ? COLORS.singer : micLabel
           ctx.fillRect(plotRight, y - laneH / 2, GUTTER, laneH)
+          if (m === active && m === singerNote) {
+            ctx.fillStyle = COLORS.you
+            ctx.fillRect(plotRight, y - laneH / 2, 5, laneH)
+          }
           ctx.fillStyle = COLORS.bg
         } else {
           ctx.fillStyle = m === target ? COLORS.targetLine : black ? COLORS.labelMuted : COLORS.label

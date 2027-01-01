@@ -8,7 +8,7 @@ Pitch Tracker opens in **Sing along** with YouTube selected. Load a video and fo
 2. In desktop Chrome or Edge, wear headphones and choose **Share audio & sing**. In the sharing window, select the current Pitch Tracker tab and turn on **Share tab audio**. Allow the microphone so the app can hear you. Choose **Listen only** to learn the singer’s notes before you sing.
 3. On a phone or when tab sharing is unavailable, choose **Learn with the mic**. Play the video through your speakers and stay quiet as the app learns the melody. Then put on headphones and choose **Sing with saved notes** to restart the video and use the mic for your voice.
 
-The singer’s line is cyan and yours is orange by default. The center line is now, with past notes on the left and learned notes ahead on the right. The score shows how much of the singer’s held notes you matched within a half step over the last 10 seconds. **Count any octave** is on by default and lets you match the tune in a comfortable octave.
+The singer’s line is cyan and yours is orange by default. The right-hand scale highlights the singer in cyan and you in orange. To preview upcoming learned notes, enable **View → Classic layout**. The score shows how much of the singer’s held notes you matched within a half step over the last 10 seconds. **Count any octave** is on by default and lets you match the tune in a comfortable octave.
 
 Open **Practice a section** beneath the player. **Replay last 10 seconds** jumps back once. Use **Mark start** and **Mark end and loop** to repeat a section at least one second long, then **Clear loop** to stop repeating.
 
