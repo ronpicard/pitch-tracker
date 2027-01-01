@@ -141,8 +141,16 @@ describe('scoring', () => {
 })
 
 describe('timeAxis', () => {
-  it('puts now in the middle, with half the window behind and half ahead', () => {
+  it('shows the full history with the live pitch at the right edge', () => {
     const { past, ahead, xOf } = timeAxis(100, 60, 0, 600)
+    expect(past).toBe(60)
+    expect(ahead).toBe(0)
+    expect(xOf(40)).toBe(0)
+    expect(xOf(100)).toBe(600)
+  })
+
+  it('centres now for classic layout and singer previews', () => {
+    const { past, ahead, xOf } = timeAxis(100, 60, 0, 600, true)
     expect(past).toBe(30)
     expect(ahead).toBe(30)
     expect(xOf(100)).toBe(300)

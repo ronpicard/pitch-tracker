@@ -162,17 +162,10 @@ export function trim(samples: Sample[], now: number, keepSeconds: number): void 
   if (cut) samples.splice(0, cut)
 }
 
-/** Where now sits across the roll: the past fills the left half, what is coming the right. */
-export const NOW_AT = 0.5
-
-/**
- * Horizontal time axis: `windowSeconds` across the plot, with now at NOW_AT.
- * Returns the seconds of past and future in view and time → x.
- */
-export function timeAxis(now: number, windowSeconds: number, left: number, right: number) {
-  const plotW = right - left
-  const past = windowSeconds * NOW_AT
-  const ahead = windowSeconds - past
-  const xOf = (time: number) => left + plotW * NOW_AT + ((time - now) / windowSeconds) * plotW
+/** Use the full plot for history unless the playhead is centred. */
+export function timeAxis(now: number, windowSeconds: number, left: number, right: number, centred = false) {
+  const ahead = centred ? windowSeconds / 2 : 0
+  const past = windowSeconds - ahead
+  const xOf = (time: number) => left + ((time - now + past) / windowSeconds) * (right - left)
   return { past, ahead, xOf }
 }
